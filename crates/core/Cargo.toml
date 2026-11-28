@@ -6,8 +6,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
-description = "Cross-agent AI session scanner/cleaner core library"
-keywords = ["ai", "agents", "sessions", "cleanup"]
+description = "Core library for agent-sessions: discover, scan and safely clean AI coding-agent session stores."
+keywords = ["claude-code", "codex", "ai-agents", "sessions", "cleanup"]
 categories = ["filesystem"]
 
 [dependencies]

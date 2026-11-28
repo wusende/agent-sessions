@@ -6,8 +6,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
-description = "Manage AI agent sessions across Claude Code / Codex / ZCode / opencode / grok / commandcode / omp / pi"
-keywords = ["ai", "agents", "sessions", "cleanup", "cli"]
+description = "Scan, inspect and safely delete AI coding-agent sessions (Claude Code, Codex, opencode, ZCode, Grok, Command Code, omp, pi); reclaim disk space and export transcripts."
+keywords = ["claude-code", "codex", "opencode", "ai-agents", "cleanup"]
 categories = ["command-line-utilities", "filesystem"]
 
 [[bin]]
@@ -15,7 +15,7 @@ name = "agent-sessions"
 path = "src/main.rs"
 
 [dependencies]
-agent-sessions-core = { version = "0.1.1", path = "../core" }
+agent-sessions-core = { version = "0.1.2", path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

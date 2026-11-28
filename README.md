@@ -1,10 +1,39 @@
 # agent-sessions
 
-One CLI to manage AI coding-agent sessions across **Claude Code, Codex, ZCode, opencode, grok, Command Code, omp and pi** — scan, stats, safe delete, export.
+[![CI](https://github.com/wusende/agent-sessions/actions/workflows/ci.yml/badge.svg)](https://github.com/wusende/agent-sessions/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/agent-sessions-cli.svg)](https://crates.io/crates/agent-sessions-cli)
+[![npm](https://img.shields.io/npm/v/agent-sessions-cli.svg)](https://www.npmjs.com/package/agent-sessions-cli)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Scan, inspect and safely delete AI coding-agent sessions** — one CLI for
+Claude Code, Codex, opencode, ZCode, Grok, Command Code, omp and pi. Reclaim
+disk space from session stores, read transcripts, and export before you clean.
 
 ## Why
 
 Every agent stores its sessions differently: plain JSONL, date-partitioned rollouts, SQLite databases. Deleting a file leaves ghost entries in the agent's resume list; touching the SQLite state can corrupt it. `agent-sessions` knows each format, cleans up completely, and keeps every deletion recoverable.
+
+## Install
+
+From a registry:
+
+```bash
+cargo install agent-sessions-cli
+npm install -g agent-sessions-cli
+```
+
+From source:
+
+```bash
+cargo build --release
+# binary at target/release/agent-sessions
+```
+
+The npm package bundles prebuilt binaries for Linux (glibc, x64/arm64), macOS
+(universal2) and Windows x64; installing needs only the npm registry and runs
+no install scripts.
+
+Requires Rust 1.75+.
 
 ## User stories
 
@@ -134,28 +163,6 @@ agent-sessions export <id-prefix> -o session.md
 | Command Code | `~/.commandcode/projects/` | Files |
 | omp | `~/.omp/agent/sessions/` | Files |
 | pi | `~/.pi/agent/sessions/` | Files |
-
-## Install
-
-From a registry:
-
-```bash
-cargo install agent-sessions-cli
-npm install -g agent-sessions-cli
-```
-
-From source:
-
-```bash
-cargo build --release
-# binary at target/release/agent-sessions
-```
-
-The npm package bundles prebuilt binaries for Linux (glibc, x64/arm64), macOS
-(universal2) and Windows x64; installing needs only the npm registry and runs
-no install scripts.
-
-Requires Rust 1.75+.
 
 ## Configuration
 
