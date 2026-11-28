@@ -14,7 +14,9 @@ pub struct ClaudeCodeAdapter {
 
 impl ClaudeCodeAdapter {
     pub fn from_home(home: &Path) -> Self {
-        Self { root: home.join(".claude") }
+        Self {
+            root: home.join(".claude"),
+        }
     }
 
     fn projects_dir(&self) -> PathBuf {
@@ -94,12 +96,19 @@ impl AgentAdapter for ClaudeCodeAdapter {
             })
             .collect();
         let mut all: Vec<Session> = sessions.into_iter().flatten().collect();
-        all.sort_by(|a, b| b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default()));
+        all.sort_by(|a, b| {
+            b.updated
+                .unwrap_or_default()
+                .cmp(&a.updated.unwrap_or_default())
+        });
         Ok(all)
     }
 
     fn plan_delete(&self, session: &Session) -> Result<DeletePlan> {
-        let mut plan = DeletePlan { session: session.clone(), ..Default::default() };
+        let mut plan = DeletePlan {
+            session: session.clone(),
+            ..Default::default()
+        };
         let jsonl = PathBuf::from(
             session
                 .source
@@ -110,7 +119,9 @@ impl AgentAdapter for ClaudeCodeAdapter {
         if jsonl.as_os_str().is_empty() || !jsonl.exists() {
             plan.warnings.push("主 jsonl 不存在,仅清理索引".into());
         } else {
-            plan.file_moves.push(FileMove { path: jsonl.clone() });
+            plan.file_moves.push(FileMove {
+                path: jsonl.clone(),
+            });
         }
         if let Some(dir) = session.source.get("dir").and_then(|v| v.as_str()) {
             let dir = PathBuf::from(dir);
@@ -141,7 +152,10 @@ impl AgentAdapter for ClaudeCodeAdapter {
         if let Some(pdir) = session.source.get("project_dir").and_then(|v| v.as_str()) {
             let idx = PathBuf::from(pdir).join("sessions-index.json");
             if idx.exists() {
-                plan.json_entry_filters.push(JsonEntriesFilter { path: idx, session_id: session.id.clone() });
+                plan.json_entry_filters.push(JsonEntriesFilter {
+                    path: idx,
+                    session_id: session.id.clone(),
+                });
             }
         }
         Ok(plan)

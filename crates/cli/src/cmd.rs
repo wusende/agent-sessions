@@ -3,6 +3,7 @@ use chrono::{DateTime, Local, Utc};
 use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
 
+use agent_sessions_core::adapters;
 use agent_sessions_core::clean::CleanFilter;
 use agent_sessions_core::config::Config;
 use agent_sessions_core::guard;
@@ -10,7 +11,6 @@ use agent_sessions_core::model::{
     human_size, parse_human_duration, parse_human_size, truncate_line, AgentKind, Session,
 };
 use agent_sessions_core::trash::{size_of_path, ExecMode, Trash};
-use agent_sessions_core::adapters;
 
 pub fn scan_sessions() -> Result<Vec<Session>> {
     agent_sessions_core::scan_all_default()
@@ -174,7 +174,7 @@ fn table_fmt(format: &Option<String>) -> TableFmt {
     match format.as_deref() {
         Some("md") => TableFmt::Md,
         Some("text") => TableFmt::Text,
-        Some("grid") | Some("tui") | Some("box") | _ => TableFmt::Grid,
+        _ => TableFmt::Grid,
     }
 }
 
@@ -198,7 +198,9 @@ pub fn agents(format: Option<String>) -> Result<()> {
             a.kind().display_name().into(),
             sessions.len().to_string(),
             human_size(total),
-            adapters::adapter_root(&home, a.kind()).display().to_string(),
+            adapters::adapter_root(&home, a.kind())
+                .display()
+                .to_string(),
         ]);
     }
     print!(
@@ -222,6 +224,7 @@ pub(crate) fn base_name(p: &str) -> String {
         .unwrap_or_else(|| p.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn list(
     agent: Option<String>,
     project: Option<String>,
@@ -245,20 +248,23 @@ pub fn list(
         search,
         archived_only: false,
     };
-    let ids: std::collections::HashSet<String> = filter.select(&sessions, Utc::now()).into_iter().collect();
-    let mut selected: Vec<&Session> = sessions
-        .iter()
-        .filter(|s| ids.contains(&s.id))
-        .collect();
+    let ids: std::collections::HashSet<String> =
+        filter.select(&sessions, Utc::now()).into_iter().collect();
+    let mut selected: Vec<&Session> = sessions.iter().filter(|s| ids.contains(&s.id)).collect();
     match sort.as_str() {
-        "size" => selected.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes)),
+        "size" => selected.sort_by_key(|s| std::cmp::Reverse(s.size_bytes)),
         "agent" => selected.sort_by(|a, b| {
-            a.agent
-                .key()
-                .cmp(b.agent.key())
-                .then(b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default()))
+            a.agent.key().cmp(b.agent.key()).then(
+                b.updated
+                    .unwrap_or_default()
+                    .cmp(&a.updated.unwrap_or_default()),
+            )
         }),
-        _ => selected.sort_by(|a, b| b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default())),
+        _ => selected.sort_by(|a, b| {
+            b.updated
+                .unwrap_or_default()
+                .cmp(&a.updated.unwrap_or_default())
+        }),
     }
     let matched_count = selected.len();
     let matched_size: u64 = selected.iter().map(|s| s.size_bytes).sum();
@@ -272,7 +278,10 @@ pub fn list(
         let mut agg: std::collections::BTreeMap<String, (usize, u64)> = Default::default();
         for s in &selected {
             let key = if group_by_project {
-                s.project.as_deref().map(base_name).unwrap_or_else(|| "-".into())
+                s.project
+                    .as_deref()
+                    .map(base_name)
+                    .unwrap_or_else(|| "-".into())
             } else {
                 s.agent.key().to_string()
             };
@@ -283,7 +292,7 @@ pub fn list(
         let mut v: Vec<(String, usize, u64)> =
             agg.into_iter().map(|(k, (c, sz))| (k, c, sz)).collect();
         if group_by_project {
-            v.sort_by(|a, b| b.2.cmp(&a.2));
+            v.sort_by_key(|x| std::cmp::Reverse(x.2));
         } else {
             v.sort_by(|a, b| a.0.cmp(&b.0));
         }
@@ -305,20 +314,38 @@ pub fn list(
     // Minimal 4 columns by default; -v expands all fields (project shows the dir name only, full path via show)
     let (headers, aligns, rows) = if verbose {
         (
-            vec!["AGENT", "ID", "项目", "标题", "大小", "更新", "tokens", "cost"],
-            vec![Col::Left, Col::Left, Col::Left, Col::Left, Col::Right, Col::Left, Col::Right, Col::Right],
+            vec![
+                "AGENT", "ID", "项目", "标题", "大小", "更新", "tokens", "cost",
+            ],
+            vec![
+                Col::Left,
+                Col::Left,
+                Col::Left,
+                Col::Left,
+                Col::Right,
+                Col::Left,
+                Col::Right,
+                Col::Right,
+            ],
             selected
                 .iter()
                 .map(|s| {
                     vec![
                         s.agent.display_name().into(),
                         s.id.chars().take(8).collect(),
-                        s.project.as_deref().map(base_name).unwrap_or_else(|| "-".into()),
+                        s.project
+                            .as_deref()
+                            .map(base_name)
+                            .unwrap_or_else(|| "-".into()),
                         s.display_title(),
                         human_size(s.size_bytes),
                         fmt_time(s.updated),
-                        s.tokens.map(|t| t.to_string()).unwrap_or_else(|| "-".into()),
-                        s.cost_usd.map(|c| format!("${:.2}", c)).unwrap_or_else(|| "-".into()),
+                        s.tokens
+                            .map(|t| t.to_string())
+                            .unwrap_or_else(|| "-".into()),
+                        s.cost_usd
+                            .map(|c| format!("${:.2}", c))
+                            .unwrap_or_else(|| "-".into()),
                     ]
                 })
                 .collect::<Vec<Vec<String>>>(),
@@ -341,9 +368,16 @@ pub fn list(
                 .collect::<Vec<Vec<String>>>(),
         )
     };
-    print!("{}", table_string(&headers, &rows, &aligns, table_fmt(&format)));
+    print!(
+        "{}",
+        table_string(&headers, &rows, &aligns, table_fmt(&format))
+    );
     if by_agg.len() > 1 {
-        let label = if group_by_project { "按项目" } else { "按 agent" };
+        let label = if group_by_project {
+            "按项目"
+        } else {
+            "按 agent"
+        };
         if group_by_project {
             println!("{}(按大小):", label);
             for (i, (k, c, sz)) in by_agg.iter().enumerate() {
@@ -351,7 +385,12 @@ pub fn list(
                     println!("  …其余 {} 个项目", by_agg.len() - 12);
                     break;
                 }
-                println!("  {:<26} {:>5} 条  {:>10}", truncate_line(k, 26), c, human_size(*sz));
+                println!(
+                    "  {:<26} {:>5} 条  {:>10}",
+                    truncate_line(k, 26),
+                    c,
+                    human_size(*sz)
+                );
             }
         } else {
             let parts: Vec<String> = by_agg
@@ -428,10 +467,23 @@ pub fn show(id: String, agent: Option<String>, meta: bool) -> Result<()> {
             println!("\n首条输入:\n  {}", truncate_line(fp, 600));
         }
         if let Some(obj) = s.source.as_object() {
-            let keys = ["jsonl", "path", "dir", "meta", "checkpoints", "file_history", "project_dir", "prompt_history"];
+            let keys = [
+                "jsonl",
+                "path",
+                "dir",
+                "meta",
+                "checkpoints",
+                "file_history",
+                "project_dir",
+                "prompt_history",
+            ];
             let paths: Vec<(String, String)> = keys
                 .iter()
-                .filter_map(|k| obj.get(*k).and_then(|v| v.as_str()).map(|v| (k.to_string(), v.to_string())))
+                .filter_map(|k| {
+                    obj.get(*k)
+                        .and_then(|v| v.as_str())
+                        .map(|v| (k.to_string(), v.to_string()))
+                })
                 .collect();
             if !paths.is_empty() {
                 println!("\n存储:");
@@ -465,7 +517,8 @@ pub fn show(id: String, agent: Option<String>, meta: bool) -> Result<()> {
         base_name(s.project.as_deref().unwrap_or("-")),
         human_size(s.size_bytes)
     );
-    let lines = crate::mdview::build_transcript_lines(&blocks, &s.display_title(), &meta_line, term_w);
+    let lines =
+        crate::mdview::build_transcript_lines(&blocks, &s.display_title(), &meta_line, term_w);
     let colored = std::io::IsTerminal::is_terminal(&std::io::stdout());
     print!("{}", crate::mdview::lines_to_ansi(&lines, colored));
     Ok(())
@@ -499,7 +552,8 @@ impl StatFilter {
 pub fn stats(format: Option<String>, filter: StatFilter, by: Option<String>) -> Result<()> {
     let all = scan_sessions()?;
     let clean = filter.to_clean();
-    let ids: std::collections::HashSet<String> = clean.select(&all, Utc::now()).into_iter().collect();
+    let ids: std::collections::HashSet<String> =
+        clean.select(&all, Utc::now()).into_iter().collect();
     let sessions: Vec<&Session> = all.iter().filter(|s| ids.contains(&s.id)).collect();
     if sessions.is_empty() {
         println!("筛选条件下没有会话");
@@ -523,7 +577,10 @@ pub fn stats(format: Option<String>, filter: StatFilter, by: Option<String>) -> 
     let mut agg: std::collections::BTreeMap<String, Agg> = Default::default();
     for s in &sessions {
         let key = if group_by_project {
-            s.project.as_deref().map(base_name).unwrap_or_else(|| "-".into())
+            s.project
+                .as_deref()
+                .map(base_name)
+                .unwrap_or_else(|| "-".into())
         } else {
             s.agent.key().to_string()
         };
@@ -545,27 +602,45 @@ pub fn stats(format: Option<String>, filter: StatFilter, by: Option<String>) -> 
     let mut rows: Vec<Vec<String>> = Vec::new();
     if group_by_project {
         let mut v: Vec<(String, Agg)> = agg.into_iter().collect();
-        v.sort_by(|a, b| b.1.size.cmp(&a.1.size));
+        v.sort_by_key(|x| std::cmp::Reverse(x.1.size));
         for (k, a) in v {
             rows.push(vec![
                 k,
                 a.count.to_string(),
                 human_size(a.size),
-                if a.tokens > 0 { a.tokens.to_string() } else { "-".into() },
-                if a.cost > 0.0 { format!("${:.2}", a.cost) } else { "-".into() },
+                if a.tokens > 0 {
+                    a.tokens.to_string()
+                } else {
+                    "-".into()
+                },
+                if a.cost > 0.0 {
+                    format!("${:.2}", a.cost)
+                } else {
+                    "-".into()
+                },
                 fmt_time(a.oldest),
                 fmt_time(a.newest),
             ]);
         }
     } else {
         for kind in AgentKind::all() {
-            let Some(a) = agg.get(kind.key()) else { continue };
+            let Some(a) = agg.get(kind.key()) else {
+                continue;
+            };
             rows.push(vec![
                 kind.display_name().into(),
                 a.count.to_string(),
                 human_size(a.size),
-                if a.tokens > 0 { a.tokens.to_string() } else { "-".into() },
-                if a.cost > 0.0 { format!("${:.2}", a.cost) } else { "-".into() },
+                if a.tokens > 0 {
+                    a.tokens.to_string()
+                } else {
+                    "-".into()
+                },
+                if a.cost > 0.0 {
+                    format!("${:.2}", a.cost)
+                } else {
+                    "-".into()
+                },
                 fmt_time(a.oldest),
                 fmt_time(a.newest),
             ]);
@@ -575,9 +650,25 @@ pub fn stats(format: Option<String>, filter: StatFilter, by: Option<String>) -> 
     print!(
         "{}",
         table_string(
-            &[first_col, "数量", "总大小", "tokens", "cost", "最老", "最新更新"],
+            &[
+                first_col,
+                "数量",
+                "总大小",
+                "tokens",
+                "cost",
+                "最老",
+                "最新更新"
+            ],
             &rows,
-            &[Col::Left, Col::Right, Col::Right, Col::Right, Col::Right, Col::Right, Col::Right],
+            &[
+                Col::Left,
+                Col::Right,
+                Col::Right,
+                Col::Right,
+                Col::Right,
+                Col::Right,
+                Col::Right
+            ],
             table_fmt(&format)
         )
     );
@@ -653,8 +744,16 @@ fn delete_pipeline(
         return Ok(());
     }
 
-    let mode = if hard { ExecMode::Hard } else { ExecMode::Trash };
-    let mode_label = if hard { "物理删除" } else { "移入回收站" };
+    let mode = if hard {
+        ExecMode::Hard
+    } else {
+        ExecMode::Trash
+    };
+    let mode_label = if hard {
+        "物理删除"
+    } else {
+        "移入回收站"
+    };
     let compact = plans.len() > 5;
     if !yes {
         let sizes: Vec<u64> = plans
@@ -662,7 +761,10 @@ fn delete_pipeline(
             .map(|p| p.file_moves.iter().map(|m| size_of_path(&m.path)).sum())
             .collect();
         let total: u64 = sizes.iter().sum();
-        println!("\n=== DRY-RUN 预览({} 个会话,未做任何修改)===\n", plans.len());
+        println!(
+            "\n=== DRY-RUN 预览({} 个会话,未做任何修改)===\n",
+            plans.len()
+        );
         let rows: Vec<Vec<String>> = plans
             .iter()
             .zip(sizes.iter())
@@ -699,7 +801,11 @@ fn delete_pipeline(
                 }
             }
         }
-        println!("\n共 {} 个会话, 预计腾出 {}", plans.len(), human_size(total));
+        println!(
+            "\n共 {} 个会话, 预计腾出 {}",
+            plans.len(),
+            human_size(total)
+        );
         println!("确认执行请加 --yes(默认移入回收站,可 restore;--hard 为物理删除)");
         return Ok(());
     }
@@ -710,7 +816,7 @@ fn delete_pipeline(
         for plan in &plans {
             if seen.insert(plan.session.agent) {
                 if let Some(a) = adapters::find_adapter(&list, plan.session.agent) {
-                    for w in guard::guard(a.as_ref(), force)? {
+                    for w in guard::guard(a, force)? {
                         println!("⚠ {}", w);
                     }
                 }
@@ -797,6 +903,7 @@ impl DeleteFilter {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn delete(
     ids: Vec<String>,
     agent: Option<String>,
@@ -839,7 +946,11 @@ pub fn delete(
         // --last N: keep the most recent N by update time
         let matched = picked.len();
         let mut sorted = picked;
-        sorted.sort_by(|a, b| b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default()));
+        sorted.sort_by(|a, b| {
+            b.updated
+                .unwrap_or_default()
+                .cmp(&a.updated.unwrap_or_default())
+        });
         if let Some(n) = filter.last {
             sorted.truncate(n);
         }
@@ -959,7 +1070,11 @@ pub fn trash(
     let rows: Vec<Vec<String>> = items
         .iter()
         .zip(sizes.iter())
-        .take(if all { items.len() } else { limit.unwrap_or(20).max(1) })
+        .take(if all {
+            items.len()
+        } else {
+            limit.unwrap_or(20).max(1)
+        })
         .map(|(m, sz)| {
             vec![
                 m.id.clone(),

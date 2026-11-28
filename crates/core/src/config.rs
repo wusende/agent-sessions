@@ -71,10 +71,12 @@ pub fn move_into(src: &std::path::Path, dst_dir: &std::path::Path) -> Result<Pat
             // Cross-filesystem: copy + remove
             if src.is_dir() {
                 copy_dir_all(src, &dst).with_context(|| format!("复制 {}", src.display()))?;
-                std::fs::remove_dir_all(src).with_context(|| format!("删除原目录 {}", src.display()))?;
+                std::fs::remove_dir_all(src)
+                    .with_context(|| format!("删除原目录 {}", src.display()))?;
             } else {
                 std::fs::copy(src, &dst).with_context(|| format!("复制 {}", src.display()))?;
-                std::fs::remove_file(src).with_context(|| format!("删除原文件 {}", src.display()))?;
+                std::fs::remove_file(src)
+                    .with_context(|| format!("删除原文件 {}", src.display()))?;
             }
             Ok(dst)
         }
@@ -83,7 +85,10 @@ pub fn move_into(src: &std::path::Path, dst_dir: &std::path::Path) -> Result<Pat
 
 pub fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
     std::fs::create_dir_all(dst)?;
-    for entry in walkdir::WalkDir::new(src).into_iter().filter_map(|e| e.ok()) {
+    for entry in walkdir::WalkDir::new(src)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
         let rel = entry
             .path()
             .strip_prefix(src)

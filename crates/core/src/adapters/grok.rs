@@ -14,7 +14,9 @@ pub struct GrokAdapter {
 
 impl GrokAdapter {
     pub fn from_home(home: &Path) -> Self {
-        Self { root: home.join(".grok") }
+        Self {
+            root: home.join(".grok"),
+        }
     }
 }
 
@@ -107,12 +109,19 @@ impl AgentAdapter for GrokAdapter {
             })
             .collect();
         let mut all: Vec<Session> = sessions.into_iter().flatten().collect();
-        all.sort_by(|a, b| b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default()));
+        all.sort_by(|a, b| {
+            b.updated
+                .unwrap_or_default()
+                .cmp(&a.updated.unwrap_or_default())
+        });
         Ok(all)
     }
 
     fn plan_delete(&self, session: &Session) -> Result<DeletePlan> {
-        let mut plan = DeletePlan { session: session.clone(), ..Default::default() };
+        let mut plan = DeletePlan {
+            session: session.clone(),
+            ..Default::default()
+        };
         if let Some(dir) = session.source.get("dir").and_then(|v| v.as_str()) {
             let dir = PathBuf::from(dir);
             if dir.is_dir() {
@@ -120,14 +129,21 @@ impl AgentAdapter for GrokAdapter {
             }
         }
         // Scrub prompt_history.jsonl entries that reference the session by sessionId
-        if let Some(ph) = session.source.get("prompt_history").and_then(|v| v.as_str()) {
+        if let Some(ph) = session
+            .source
+            .get("prompt_history")
+            .and_then(|v| v.as_str())
+        {
             let path = PathBuf::from(ph);
             if path.exists() {
                 if let Ok(s) = std::fs::read_to_string(&path) {
                     let k1 = format!("\"sessionId\":\"{}\"", session.id);
                     let k2 = format!("\"sessionId\": \"{}\"", session.id);
                     if s.contains(&k1) || s.contains(&k2) {
-                        plan.jsonl_filters.push(JsonlFilter { path, keys: vec![k1, k2] });
+                        plan.jsonl_filters.push(JsonlFilter {
+                            path,
+                            keys: vec![k1, k2],
+                        });
                     }
                 }
             }
@@ -147,7 +163,9 @@ impl AgentAdapter for GrokAdapter {
         let content = std::fs::read_to_string(&chat)?;
         let mut out = String::from("# 会话导出(grok)\n\n");
         for line in content.lines() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
             // Defensive: locate the role/message fields
             let role = v
                 .get("role")

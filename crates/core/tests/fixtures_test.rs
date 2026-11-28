@@ -1,6 +1,8 @@
 //! End-to-end tests over synthetic fixtures: scan -> plan -> trash delete -> restore
 
-use agent_sessions_core::adapters::{claude_code::ClaudeCodeAdapter, codex::CodexAdapter, grok::GrokAdapter, zcode::ZcodeAdapter};
+use agent_sessions_core::adapters::{
+    claude_code::ClaudeCodeAdapter, codex::CodexAdapter, grok::GrokAdapter, zcode::ZcodeAdapter,
+};
 use agent_sessions_core::model::{parse_human_duration, parse_human_size, Session};
 use agent_sessions_core::traits::{AgentAdapter, DeletePlan};
 use agent_sessions_core::trash::{ExecMode, Trash};
@@ -68,7 +70,9 @@ fn build_claude_fixture(root: &Path) {
 fn claude_code_scan_plan_delete_restore() {
     let root = temp_root("cc");
     build_claude_fixture(&root);
-    let adapter = ClaudeCodeAdapter { root: root.join(".claude") };
+    let adapter = ClaudeCodeAdapter {
+        root: root.join(".claude"),
+    };
 
     let sessions = adapter.scan().unwrap();
     assert_eq!(sessions.len(), 1, "应扫描到 1 个会话");
@@ -80,7 +84,10 @@ fn claude_code_scan_plan_delete_restore() {
     assert_eq!(s.project.as_deref(), Some("/tmp/foo"));
 
     let plan = adapter.plan_delete(s).unwrap();
-    assert!(plan.file_moves.len() >= 3, "jsonl + 会话目录 + file-history");
+    assert!(
+        plan.file_moves.len() >= 3,
+        "jsonl + 会话目录 + file-history"
+    );
     assert_eq!(plan.jsonl_filters.len(), 1);
 
     let trash = trash_for(&root);
@@ -88,7 +95,10 @@ fn claude_code_scan_plan_delete_restore() {
     assert!(report.entry_id.is_some());
 
     // Files moved away
-    assert!(!root.join(".claude/projects/-Users-t-foo").join(format!("{}.jsonl", SID)).exists());
+    assert!(!root
+        .join(".claude/projects/-Users-t-foo")
+        .join(format!("{}.jsonl", SID))
+        .exists());
     assert!(!root.join(".claude/file-history").join(SID).exists());
     // history.jsonl keeps only non-matching lines
     let hist = std::fs::read_to_string(root.join(".claude/history.jsonl")).unwrap();
@@ -99,7 +109,10 @@ fn claude_code_scan_plan_delete_restore() {
     let entry = report.entry_id.unwrap();
     let notes = trash.restore(&entry).unwrap();
     assert!(notes.iter().any(|n| n.contains("已还原")));
-    assert!(root.join(".claude/projects/-Users-t-foo").join(format!("{}.jsonl", SID)).exists());
+    assert!(root
+        .join(".claude/projects/-Users-t-foo")
+        .join(format!("{}.jsonl", SID))
+        .exists());
     let hist = std::fs::read_to_string(root.join(".claude/history.jsonl")).unwrap();
     assert_eq!(hist.lines().count(), 2);
 
@@ -120,7 +133,11 @@ fn build_codex_fixture(root: &Path) -> (String, String) {
         ),
         id = id
     );
-    std::fs::write(dir.join(format!("rollout-2026-05-01T00-00-00-{}.jsonl", id)), jsonl).unwrap();
+    std::fs::write(
+        dir.join(format!("rollout-2026-05-01T00-00-00-{}.jsonl", id)),
+        jsonl,
+    )
+    .unwrap();
 
     // state_5.sqlite
     let state = Connection::open(root.join(".codex/state_5.sqlite")).unwrap();
@@ -146,15 +163,25 @@ fn build_codex_fixture(root: &Path) -> (String, String) {
 fn codex_scan_plan_delete_restore() {
     let root = temp_root("codex");
     let (id, _) = build_codex_fixture(&root);
-    let adapter = CodexAdapter { root: root.join(".codex") };
+    let adapter = CodexAdapter {
+        root: root.join(".codex"),
+    };
 
     let sessions = adapter.scan().unwrap();
     assert_eq!(sessions.len(), 1);
     let s = &sessions[0];
     assert_eq!(s.id, id);
-    assert_eq!(s.title.as_deref(), Some("Codex 标题"), "标题应来自 threads 表");
+    assert_eq!(
+        s.title.as_deref(),
+        Some("Codex 标题"),
+        "标题应来自 threads 表"
+    );
     assert_eq!(s.tokens, Some(12345));
-    assert_eq!(s.first_prompt.as_deref(), Some("hi codex"), "应跳过 environment_context");
+    assert_eq!(
+        s.first_prompt.as_deref(),
+        Some("hi codex"),
+        "应跳过 environment_context"
+    );
 
     let plan = adapter.plan_delete(s).unwrap();
     assert_eq!(plan.db_ops.len(), 2, "state_5 + thread_history_1");
@@ -164,7 +191,9 @@ fn codex_scan_plan_delete_restore() {
     assert!(report.entry_id.is_some());
 
     // Files and db rows all deleted
-    let rollouts = std::fs::read_dir(root.join(".codex/sessions/2026/05/01")).unwrap().count();
+    let rollouts = std::fs::read_dir(root.join(".codex/sessions/2026/05/01"))
+        .unwrap()
+        .count();
     assert_eq!(rollouts, 0);
     let conn = Connection::open(root.join(".codex/state_5.sqlite")).unwrap();
     let n: i64 = conn
@@ -185,7 +214,9 @@ fn codex_scan_plan_delete_restore() {
         .query_row("SELECT COUNT(*) FROM threads", [], |r| r.get(0))
         .unwrap();
     assert_eq!(n, 1, "threads 行应回插");
-    let rollout = std::fs::read_dir(root.join(".codex/sessions/2026/05/01")).unwrap().count();
+    let rollout = std::fs::read_dir(root.join(".codex/sessions/2026/05/01"))
+        .unwrap()
+        .count();
     assert_eq!(rollout, 1);
 
     let _ = std::fs::remove_dir_all(&root);
@@ -226,7 +257,9 @@ fn build_zcode_fixture(root: &Path) {
 fn zcode_scan_plan_delete_restore() {
     let root = temp_root("zcode");
     build_zcode_fixture(&root);
-    let adapter = ZcodeAdapter { root: root.join(".zcode/cli") };
+    let adapter = ZcodeAdapter {
+        root: root.join(".zcode/cli"),
+    };
 
     let sessions = adapter.scan().unwrap();
     assert_eq!(sessions.len(), 3, "主会话 + 子会话 + 孙会话");
@@ -240,8 +273,12 @@ fn zcode_scan_plan_delete_restore() {
     assert_eq!(plan.db_ops.len(), 1);
     assert!(plan.file_moves.len() >= 2);
     let del = &plan.db_ops[0].deletes.last().unwrap();
-    assert!(del.contains("sess_main-001") && del.contains("sess_sub-agent1") && del.contains("sess_sub-sub"),
-        "删除语句应含孙级会话 id: {del}");
+    assert!(
+        del.contains("sess_main-001")
+            && del.contains("sess_sub-agent1")
+            && del.contains("sess_sub-sub"),
+        "删除语句应含孙级会话 id: {del}"
+    );
 
     let trash = trash_for(&root);
     let report = trash.execute(&plan, ExecMode::Trash).unwrap();
@@ -288,9 +325,15 @@ fn grok_scan_delete() {
         r#"{"info":{"id":"01a07a12-a688-7242-8e39-647638eb09d5","cwd":"/tmp/grokproj"},"session_summary":"测试会话","created_at":"2026-09-07T04:13:57.780878Z","updated_at":"2026-09-07T04:14:10.092552Z","num_messages":4,"current_model_id":"grok-4.6","generated_title":"用户询问身份"}"#,
     )
     .unwrap();
-    std::fs::write(sess.join("chat_history.jsonl"), "{\"role\":\"user\",\"content\":\"hi\"}\n").unwrap();
+    std::fs::write(
+        sess.join("chat_history.jsonl"),
+        "{\"role\":\"user\",\"content\":\"hi\"}\n",
+    )
+    .unwrap();
 
-    let adapter = GrokAdapter { root: root.join(".grok") };
+    let adapter = GrokAdapter {
+        root: root.join(".grok"),
+    };
     let sessions = adapter.scan().unwrap();
     assert_eq!(sessions.len(), 1);
     let s = &sessions[0];
@@ -316,15 +359,24 @@ fn grok_scan_delete() {
 fn snapshot_cap_rejects_large_content() {
     let root = temp_root("cap");
     build_zcode_fixture(&root);
-    let adapter = ZcodeAdapter { root: root.join(".zcode/cli") };
+    let adapter = ZcodeAdapter {
+        root: root.join(".zcode/cli"),
+    };
     let sessions = adapter.scan().unwrap();
     let main = sessions.iter().find(|s| s.id == "sess_main-001").unwrap();
     let plan = adapter.plan_delete(main).unwrap();
 
     // Tiny cap -> reject
-    let trash = Trash { base: root.join("trash"), snapshot_cap: 1 };
+    let trash = Trash {
+        base: root.join("trash"),
+        snapshot_cap: 1,
+    };
     let err = trash.execute(&plan, ExecMode::Trash).unwrap_err();
-    assert!(err.to_string().contains("--hard"), "错误信息应提示 --hard, got: {}", err);
+    assert!(
+        err.to_string().contains("--hard"),
+        "错误信息应提示 --hard, got: {}",
+        err
+    );
     // Transaction rolled back, data intact
     let conn = Connection::open(root.join(".zcode/cli/db/db.sqlite")).unwrap();
     let n: i64 = conn
@@ -377,7 +429,9 @@ fn human_parse() {
 fn dry_run_makes_no_changes() {
     let root = temp_root("dry");
     build_claude_fixture(&root);
-    let adapter = ClaudeCodeAdapter { root: root.join(".claude") };
+    let adapter = ClaudeCodeAdapter {
+        root: root.join(".claude"),
+    };
     let sessions = adapter.scan().unwrap();
     let plan = adapter.plan_delete(&sessions[0]).unwrap();
     let trash = trash_for(&root);
@@ -398,7 +452,9 @@ fn dry_run_makes_no_changes() {
 fn export_claude_markdown() {
     let root = temp_root("export");
     build_claude_fixture(&root);
-    let adapter = ClaudeCodeAdapter { root: root.join(".claude") };
+    let adapter = ClaudeCodeAdapter {
+        root: root.join(".claude"),
+    };
     let sessions = adapter.scan().unwrap();
     let md = adapter.export_markdown(&sessions[0]).unwrap();
     assert!(md.contains("## 🧑 用户"));
@@ -414,7 +470,9 @@ fn export_claude_markdown() {
 fn plan_is_serializable() {
     let root = temp_root("ser");
     build_codex_fixture(&root);
-    let adapter = CodexAdapter { root: root.join(".codex") };
+    let adapter = CodexAdapter {
+        root: root.join(".codex"),
+    };
     let sessions = adapter.scan().unwrap();
     let plan = adapter.plan_delete(&sessions[0]).unwrap();
     let s = serde_json::to_string(&plan).unwrap();
@@ -458,17 +516,25 @@ fn opencode_scan_delete_restore() {
     trash.execute(&plan, ExecMode::Trash).unwrap();
 
     let conn = Connection::open(&dbp).unwrap();
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM session", [], |r| r.get(0)).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM session", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(n, 0);
     // Credentials table intact
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM account", [], |r| r.get(0)).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM account", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(n, 1);
 
     let entries = trash.list();
     trash.restore(&entries[0].id).unwrap();
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM session", [], |r| r.get(0)).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM session", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(n, 1, "会话行应回插");
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM message", [], |r| r.get(0)).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM message", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(n, 1);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -495,17 +561,30 @@ fn commandcode_scan_delete() {
         ),
     )
     .unwrap();
-    std::fs::write(proj.join(format!("{}.checkpoints.jsonl", sid)), "{\"cp\":1}\n").unwrap();
+    std::fs::write(
+        proj.join(format!("{}.checkpoints.jsonl", sid)),
+        "{\"cp\":1}\n",
+    )
+    .unwrap();
     std::fs::write(
         root.join(".commandcode/history.jsonl"),
-        format!("{{\"display\":\"看看这个 bug\",\"sessionId\":\"{}\"}}\n", sid),
+        format!(
+            "{{\"display\":\"看看这个 bug\",\"sessionId\":\"{}\"}}\n",
+            sid
+        ),
     )
     .unwrap();
 
-    let adapter = CommandCodeAdapter { root: root.join(".commandcode") };
+    let adapter = CommandCodeAdapter {
+        root: root.join(".commandcode"),
+    };
     let sessions = adapter.scan().unwrap();
     assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].title.as_deref(), Some("DynamicScroller 重算"), "标题应来自 meta.json");
+    assert_eq!(
+        sessions[0].title.as_deref(),
+        Some("DynamicScroller 重算"),
+        "标题应来自 meta.json"
+    );
     assert_eq!(sessions[0].project.as_deref(), Some("/Users/t/docs"));
 
     let plan = adapter.plan_delete(&sessions[0]).unwrap();
@@ -543,7 +622,11 @@ fn trash_purge_and_empty() {
             "json_entries_removed": [],
             "skipped": []
         });
-        std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
         std::fs::write(dir.join("files/payload.bin"), vec![0u8; size]).unwrap();
         dir
     };
@@ -571,7 +654,12 @@ fn trash_purge_and_empty() {
 fn parse_ts_value_edge_cases() {
     use agent_sessions_core::model::parse_ts_value;
     // Non-standard strings of length 20-22: must not panic
-    for s in ["2026-11-17T09:40:38.", "2026-11-17T09:40:38Zx", "2026-11-17T09-40-38", "乱七八糟的一段时间戳哦"] {
+    for s in [
+        "2026-11-17T09:40:38.",
+        "2026-11-17T09:40:38Zx",
+        "2026-11-17T09-40-38",
+        "乱七八糟的一段时间戳哦",
+    ] {
         let _ = parse_ts_value(&serde_json::json!(s));
     }
     // Timestamp prefix in omp directory names
@@ -630,7 +718,11 @@ fn transcript_parse_export_blocks() {
     assert_eq!(blocks.len(), 3, "3 个对话块,大标题与空块被丢弃");
     assert_eq!(blocks[0].role, Role::User);
     assert_eq!(blocks[0].label, "You");
-    assert_eq!(blocks[0].ts.as_deref(), Some("11-21 10:32"), "⏱ 元数据行应解析为时间戳");
+    assert_eq!(
+        blocks[0].ts.as_deref(),
+        Some("11-21 10:32"),
+        "⏱ 元数据行应解析为时间戳"
+    );
     assert_eq!(blocks[0].lines, vec!["hi codex"], "⏱ 行不应混入正文");
     assert_eq!(blocks[1].role, Role::Assistant);
     assert_eq!(blocks[1].label, "Codex");

@@ -14,14 +14,16 @@ pub struct CodexAdapter {
 
 impl CodexAdapter {
     pub fn from_home(home: &Path) -> Self {
-        Self { root: home.join(".codex") }
+        Self {
+            root: home.join(".codex"),
+        }
     }
 
     fn state_db(&self) -> PathBuf {
         self.root.join("state_5.sqlite")
     }
 
-        /// Read the whole threads table from state_5.sqlite (read-only; empty on failure)
+    /// Read the whole threads table from state_5.sqlite (read-only; empty on failure)
     fn threads_map(&self) -> HashMap<String, Value> {
         let mut map = HashMap::new();
         if let Ok(conn) = dbutil::open_read_only(&self.state_db()) {
@@ -66,7 +68,10 @@ fn is_injection_noise(t: &str) -> bool {
 }
 
 fn first_user_text_from_rollout(head: &str, tail: &str) -> Option<String> {
-    for obj in dbutil::parse_jsonl_lines(head).into_iter().chain(dbutil::parse_jsonl_lines(tail)) {
+    for obj in dbutil::parse_jsonl_lines(head)
+        .into_iter()
+        .chain(dbutil::parse_jsonl_lines(tail))
+    {
         if obj.get("type").and_then(|v| v.as_str()) == Some("event_msg") {
             if let Some(p) = obj.get("payload") {
                 if p.get("type").and_then(|v| v.as_str()) == Some("user_message") {
@@ -160,7 +165,11 @@ impl AgentAdapter for CodexAdapter {
         if arch.is_dir() {
             for e in std::fs::read_dir(&arch)?.flatten() {
                 let p = e.path();
-                let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let name = p
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 if name.starts_with("rollout-") && name.ends_with(".jsonl") {
                     files.push((p, true));
                 }
@@ -170,23 +179,26 @@ impl AgentAdapter for CodexAdapter {
         let sessions: Vec<Session> = files
             .par_iter()
             .filter_map(|(path, archived)| {
-                let Ok((head, tail)) = dbutil::head_tail(path, 24 * 1024, 24 * 1024) else { return None };
-                let meta = dbutil::parse_jsonl_lines(&head).into_iter().find(|o| {
-                    o.get("type").and_then(|v| v.as_str()) == Some("session_meta")
-                })?;
+                let Ok((head, tail)) = dbutil::head_tail(path, 24 * 1024, 24 * 1024) else {
+                    return None;
+                };
+                let meta = dbutil::parse_jsonl_lines(&head)
+                    .into_iter()
+                    .find(|o| o.get("type").and_then(|v| v.as_str()) == Some("session_meta"))?;
                 let payload = meta.get("payload")?;
                 let id = payload
                     .get("session_id")
                     .and_then(|v| v.as_str())
                     .or_else(|| payload.get("id").and_then(|v| v.as_str()))?
                     .to_string();
-                let cwd = payload.get("cwd").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let cwd = payload
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
                 let created = payload
                     .get("timestamp")
                     .and_then(parse_ts_value)
-                    .or_else(|| {
-                        meta.get("timestamp").and_then(parse_ts_value)
-                    });
+                    .or_else(|| meta.get("timestamp").and_then(parse_ts_value));
                 let thread = threads.get(&id);
                 let title = thread
                     .and_then(|t| t.get("title"))
@@ -202,12 +214,14 @@ impl AgentAdapter for CodexAdapter {
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
                     .map(|s| truncate_line(s, 300))
-                    .or_else(|| first_user_text_from_rollout(&head, &tail).map(|t| truncate_line(&t, 300)));
+                    .or_else(|| {
+                        first_user_text_from_rollout(&head, &tail).map(|t| truncate_line(&t, 300))
+                    });
                 let tokens = thread
                     .and_then(|t| t.get("tokens_used"))
                     .and_then(|v| v.as_u64())
                     .or_else(|| {
-                                                // Fallback: tail token_usage_record
+                        // Fallback: tail token_usage_record
                         let sum = dbutil::parse_jsonl_lines(&tail)
                             .into_iter()
                             .filter(|o| {
@@ -260,16 +274,23 @@ impl AgentAdapter for CodexAdapter {
             .collect();
 
         let mut sessions = sessions;
-        sessions.sort_by(|a, b| b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default()));
+        sessions.sort_by(|a, b| {
+            b.updated
+                .unwrap_or_default()
+                .cmp(&a.updated.unwrap_or_default())
+        });
         Ok(sessions)
     }
 
     fn plan_delete(&self, session: &Session) -> Result<DeletePlan> {
-        let mut plan = DeletePlan { session: session.clone(), ..Default::default() };
+        let mut plan = DeletePlan {
+            session: session.clone(),
+            ..Default::default()
+        };
         let tid = super::sqlsafe(&session.id);
 
-                // 1. state_5.sqlite: the threads row (cascades to attachments/stage1_outputs)
-                //    build snapshots/deletes only for tables that actually exist (schema-drift safe)
+        // 1. state_5.sqlite: the threads row (cascades to attachments/stage1_outputs)
+        //    build snapshots/deletes only for tables that actually exist (schema-drift safe)
         let state = self.state_db();
         if state.exists() {
             if let Ok(conn) = dbutil::open_read_only(&state) {
@@ -279,26 +300,29 @@ impl AgentAdapter for CodexAdapter {
                         sql: format!("SELECT * FROM threads WHERE id='{tid}'"),
                     }];
                     let mut deletes = vec![format!("DELETE FROM threads WHERE id='{tid}'")];
-                                        // Child tables: snapshot + delete when present (re-inserted after threads)
+                    // Child tables: snapshot + delete when present (re-inserted after threads)
                     for t in ["thread_attachments", "stage1_outputs"] {
                         if dbutil::table_exists(&conn, t) {
                             snapshots.push(SnapshotQuery {
                                 table: t.to_string(),
                                 sql: format!("SELECT * FROM \"{t}\" WHERE thread_id='{tid}'"),
                             });
-                            deletes.insert(0, format!("DELETE FROM \"{t}\" WHERE thread_id='{tid}'"));
+                            deletes
+                                .insert(0, format!("DELETE FROM \"{t}\" WHERE thread_id='{tid}'"));
                         }
                     }
                     plan.db_ops.push(DbOp {
                         db_path: state.clone(),
                         snapshots,
                         deletes,
-                        note: Some("threads 行删除时 FK 级联清 thread_attachments/stage1_outputs".into()),
+                        note: Some(
+                            "threads 行删除时 FK 级联清 thread_attachments/stage1_outputs".into(),
+                        ),
                     });
                 }
             }
         }
-                // 2. thread_history_1.sqlite (rollout-derived projection)
+        // 2. thread_history_1.sqlite (rollout-derived projection)
         let th = self.root.join("thread_history_1.sqlite");
         if th.exists() {
             if let Ok(conn) = dbutil::open_read_only(&th) {
@@ -328,7 +352,7 @@ impl AgentAdapter for CodexAdapter {
                 }
             }
         }
-                // 3. logs_2.sqlite: diagnostic logs, deleted without snapshot
+        // 3. logs_2.sqlite: diagnostic logs, deleted without snapshot
         let logs = self.root.join("logs_2.sqlite");
         if logs.exists() {
             plan.db_ops.push(DbOp {
@@ -338,11 +362,13 @@ impl AgentAdapter for CodexAdapter {
                 note: Some("诊断日志表,不留快照;如需释放空间可手动 VACUUM".into()),
             });
         }
-                // 4. rollout file
+        // 4. rollout file
         if let Some(p) = session.source.get("path").and_then(|v| v.as_str()) {
-            plan.file_moves.push(FileMove { path: PathBuf::from(p) });
+            plan.file_moves.push(FileMove {
+                path: PathBuf::from(p),
+            });
         }
-                // 5. input history / session index
+        // 5. input history / session index
         let hist = self.root.join("history.jsonl");
         if hist.exists() {
             plan.jsonl_filters.push(JsonlFilter {
@@ -378,10 +404,13 @@ impl AgentAdapter for CodexAdapter {
         let (head, tail) = dbutil::head_tail(&path, 512 * 1024, 512 * 1024)?;
         let mut out = String::from("# 会话导出(Codex)\n\n");
         let mut total = 0usize;
-                // In newer rollouts, response_item already contains all user messages;
-                // event_msg user_message is a redundant copy, only needed by old versions without response_item user
+        // In newer rollouts, response_item already contains all user messages;
+        // event_msg user_message is a redundant copy, only needed by old versions without response_item user
         let mut saw_ri_user = false;
-        for obj in dbutil::parse_jsonl_lines(&head).into_iter().chain(dbutil::parse_jsonl_lines(&tail)) {
+        for obj in dbutil::parse_jsonl_lines(&head)
+            .into_iter()
+            .chain(dbutil::parse_jsonl_lines(&tail))
+        {
             let ty = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if ty == "session_meta" {
                 continue;
@@ -407,7 +436,11 @@ impl AgentAdapter for CodexAdapter {
                         }
                     }
                     if !texts.is_empty() {
-                        let who = if role == "user" { "🧑 用户" } else { "🤖 Codex" };
+                        let who = if role == "user" {
+                            "🧑 用户"
+                        } else {
+                            "🤖 Codex"
+                        };
                         if role == "user" {
                             saw_ri_user = true;
                         }
@@ -416,7 +449,12 @@ impl AgentAdapter for CodexAdapter {
                             .and_then(super::cc_common::fmt_short_ts)
                             .map(|t| format!("⏱ {}\n\n", t))
                             .unwrap_or_default();
-                        out.push_str(&format!("## {}\n\n{}{}\n\n", who, ts_line, texts.join("\n\n")));
+                        out.push_str(&format!(
+                            "## {}\n\n{}{}\n\n",
+                            who,
+                            ts_line,
+                            texts.join("\n\n")
+                        ));
                     }
                 }
             } else if ty == "event_msg" {

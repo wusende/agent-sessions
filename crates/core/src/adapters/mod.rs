@@ -33,11 +33,14 @@ pub fn all_adapters(home: &Path) -> Vec<Box<dyn AgentAdapter>> {
     ]
 }
 
-pub fn find_adapter<'a>(
-    adapters: &'a [Box<dyn AgentAdapter>],
+pub fn find_adapter(
+    adapters: &[Box<dyn AgentAdapter>],
     kind: crate::model::AgentKind,
-) -> Option<&'a Box<dyn AgentAdapter>> {
-    adapters.iter().find(|a| a.kind() == kind)
+) -> Option<&dyn AgentAdapter> {
+    adapters
+        .iter()
+        .find(|a| a.kind() == kind)
+        .map(|a| a.as_ref())
 }
 
 pub fn adapter_root(home: &Path, kind: crate::model::AgentKind) -> PathBuf {

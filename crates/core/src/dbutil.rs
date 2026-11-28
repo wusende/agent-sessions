@@ -49,15 +49,16 @@ fn value_ref_to_json(v: ValueRef<'_>) -> serde_json::Value {
 
 /// Run a SELECT and convert each row into a JSON object
 pub fn select_rows_json(conn: &Connection, sql: &str) -> Result<Vec<serde_json::Value>> {
-    let mut stmt = conn.prepare(sql).with_context(|| format!("prepare: {sql}"))?;
+    let mut stmt = conn
+        .prepare(sql)
+        .with_context(|| format!("prepare: {sql}"))?;
     let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
-    let col_count = col_names.len();
     let mut rows_out = Vec::new();
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let mut obj = serde_json::Map::new();
-        for i in 0..col_count {
-            obj.insert(col_names[i].clone(), value_ref_to_json(row.get_ref(i)?));
+        for (i, name) in col_names.iter().enumerate() {
+            obj.insert(name.clone(), value_ref_to_json(row.get_ref(i)?));
         }
         rows_out.push(serde_json::Value::Object(obj));
     }
@@ -72,16 +73,17 @@ pub fn select_rows_json_capped(
     cap: usize,
     label: &str,
 ) -> Result<(Vec<serde_json::Value>, usize)> {
-    let mut stmt = conn.prepare(sql).with_context(|| format!("prepare: {sql}"))?;
+    let mut stmt = conn
+        .prepare(sql)
+        .with_context(|| format!("prepare: {sql}"))?;
     let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
-    let col_count = col_names.len();
     let mut rows_out = Vec::new();
     let mut total = 0usize;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let mut obj = serde_json::Map::new();
-        for i in 0..col_count {
-            obj.insert(col_names[i].clone(), value_ref_to_json(row.get_ref(i)?));
+        for (i, name) in col_names.iter().enumerate() {
+            obj.insert(name.clone(), value_ref_to_json(row.get_ref(i)?));
         }
         let v = serde_json::Value::Object(obj);
         total += serde_json::to_string(&v)?.len();
@@ -120,7 +122,11 @@ fn json_to_rusqlite(v: &serde_json::Value) -> rusqlite::types::Value {
 }
 
 /// Re-insert snapshot rows into a table. INSERT OR IGNORE; returns (inserted, ignored).
-pub fn insert_rows(conn: &Connection, table: &str, rows: &[serde_json::Value]) -> Result<(usize, usize)> {
+pub fn insert_rows(
+    conn: &Connection,
+    table: &str,
+    rows: &[serde_json::Value],
+) -> Result<(usize, usize)> {
     let mut inserted = 0usize;
     let mut ignored = 0usize;
     for row in rows {
@@ -136,13 +142,18 @@ pub fn insert_rows(conn: &Connection, table: &str, rows: &[serde_json::Value]) -
         let sql = format!(
             "INSERT OR IGNORE INTO {} ({}) VALUES ({})",
             table,
-            cols.iter().map(|c| format!("\"{}\"", c)).collect::<Vec<_>>().join(", "),
+            cols.iter()
+                .map(|c| format!("\"{}\"", c))
+                .collect::<Vec<_>>()
+                .join(", "),
             placeholders.join(", ")
         );
         let params: Vec<rusqlite::types::Value> = obj.values().map(json_to_rusqlite).collect();
         match conn.execute(&sql, rusqlite::params_from_iter(params.iter())) {
             Ok(_) => inserted += 1,
-            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::ConstraintViolation => {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
                 ignored += 1;
             }
             Err(e) => return Err(e).with_context(|| format!("回插 {table} 失败")),
@@ -154,8 +165,12 @@ pub fn insert_rows(conn: &Connection, table: &str, rows: &[serde_json::Value]) -
 /// Whether a column exists (defensive queries)
 pub fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
     let sql = format!("PRAGMA table_info(\"{table}\")");
-    let Ok(mut stmt) = conn.prepare(&sql) else { return false };
-    let Ok(mut rows) = stmt.query([]) else { return false };
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return false;
+    };
+    let Ok(mut rows) = stmt.query([]) else {
+        return false;
+    };
     while let Ok(Some(row)) = rows.next() {
         if let Ok(name) = row.get::<_, String>(1) {
             if name == column {
@@ -167,7 +182,12 @@ pub fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
 }
 
 /// Collect all descendants of a row in a parent_id chain (including itself), depth-capped against cycles.
-pub fn descendant_ids(conn: &Connection, table: &str, root: &str, max_depth: usize) -> Result<Vec<String>> {
+pub fn descendant_ids(
+    conn: &Connection,
+    table: &str,
+    root: &str,
+    max_depth: usize,
+) -> Result<Vec<String>> {
     let sanitize = |s: &str| -> String {
         s.chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -243,5 +263,8 @@ pub fn parse_jsonl_lines(text: &str) -> Vec<serde_json::Value> {
 }
 
 pub fn bail_locked(db: &Path) -> anyhow::Error {
-    anyhow::anyhow!("数据库被占用或锁定: {} — 请确认对应 agent 已退出后重试", db.display())
+    anyhow::anyhow!(
+        "数据库被占用或锁定: {} — 请确认对应 agent 已退出后重试",
+        db.display()
+    )
 }

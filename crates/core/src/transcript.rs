@@ -39,7 +39,12 @@ pub fn parse_export(md: &str) -> Vec<TranscriptBlock> {
                     (Role::Assistant, name)
                 }
             };
-            cur = Some(TranscriptBlock { role, label, ts: None, lines: vec![] });
+            cur = Some(TranscriptBlock {
+                role,
+                label,
+                ts: None,
+                lines: vec![],
+            });
             continue;
         }
         // Timestamp metadata line (adapter emits "⏱ <time>" right after the header)
@@ -76,7 +81,12 @@ pub fn parse_export(md: &str) -> Vec<TranscriptBlock> {
         while b.lines.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
             b.lines.pop();
         }
-        while b.lines.first().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        while b
+            .lines
+            .first()
+            .map(|l| l.trim().is_empty())
+            .unwrap_or(false)
+        {
             b.lines.remove(0);
         }
     }

@@ -14,7 +14,7 @@ pub struct FileMove {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsonlFilter {
     pub path: PathBuf,
-        /// Full substring, e.g. "\"sessionId\":\"<uuid>\""
+    /// Full substring, e.g. "\"sessionId\":\"<uuid>\""
     pub keys: Vec<String>,
 }
 
@@ -61,14 +61,18 @@ impl DeletePlan {
             && self.db_ops.is_empty()
     }
 
-        /// Human-readable summary (one action per line)
+    /// Human-readable summary (one action per line)
     pub fn summary_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for m in &self.file_moves {
             lines.push(format!("移出  {}", m.path.display()));
         }
         for f in &self.jsonl_filters {
-            lines.push(format!("过滤  {} ({} 条匹配键)", f.path.display(), f.keys.len()));
+            lines.push(format!(
+                "过滤  {} ({} 条匹配键)",
+                f.path.display(),
+                f.keys.len()
+            ));
         }
         for f in &self.json_entry_filters {
             lines.push(format!("清缓存条目  {}", f.path.display()));
@@ -91,16 +95,16 @@ impl DeletePlan {
 /// Adapter: one implementation per agent
 pub trait AgentAdapter: Send + Sync {
     fn kind(&self) -> AgentKind;
-        /// Whether the data root directory exists
+    /// Whether the data root directory exists
     fn detect(&self) -> bool;
-        /// Scan all sessions (read-only)
+    /// Scan all sessions (read-only)
     fn scan(&self) -> anyhow::Result<Vec<Session>>;
-        /// Build a delete plan for one session (read-only, no changes)
+    /// Build a delete plan for one session (read-only, no changes)
     fn plan_delete(&self, session: &Session) -> anyhow::Result<DeletePlan>;
-        /// Process names that must not be running before delete (empty = no guard)
+    /// Process names that must not be running before delete (empty = no guard)
     fn process_names(&self) -> Vec<String> {
         vec![]
     }
-        /// Export a session as Markdown text
+    /// Export a session as Markdown text
     fn export_markdown(&self, session: &Session) -> anyhow::Result<String>;
 }

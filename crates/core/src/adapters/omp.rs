@@ -13,7 +13,9 @@ pub struct OmpAdapter {
 
 impl OmpAdapter {
     pub fn from_home(home: &Path) -> Self {
-        Self { root: home.join(".omp").join("agent") }
+        Self {
+            root: home.join(".omp").join("agent"),
+        }
     }
 }
 
@@ -125,12 +127,19 @@ impl AgentAdapter for OmpAdapter {
             })
             .collect();
         let mut all: Vec<Session> = sessions.into_iter().flatten().collect();
-        all.sort_by(|a, b| b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default()));
+        all.sort_by(|a, b| {
+            b.updated
+                .unwrap_or_default()
+                .cmp(&a.updated.unwrap_or_default())
+        });
         Ok(all)
     }
 
     fn plan_delete(&self, session: &Session) -> Result<DeletePlan> {
-        let mut plan = DeletePlan { session: session.clone(), ..Default::default() };
+        let mut plan = DeletePlan {
+            session: session.clone(),
+            ..Default::default()
+        };
         for key in ["dir", "jsonl"] {
             if let Some(p) = session.source.get(key).and_then(|v| v.as_str()) {
                 let path = PathBuf::from(p);
@@ -140,7 +149,8 @@ impl AgentAdapter for OmpAdapter {
             }
         }
         // agent.db/history.db are small and their schema is not fully confirmed; skip conservatively
-        plan.warnings.push("omp 的 agent.db/history.db 体量小且 schema 未确认,不做库清理".into());
+        plan.warnings
+            .push("omp 的 agent.db/history.db 体量小且 schema 未确认,不做库清理".into());
         Ok(plan)
     }
 

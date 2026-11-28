@@ -87,7 +87,7 @@ pub struct Session {
     pub tokens: Option<u64>,
     pub cost_usd: Option<f64>,
     pub model: Option<String>,
-        /// Sub-agent sessions point at their parent session id
+    /// Sub-agent sessions point at their parent session id
     pub parent_id: Option<String>,
     pub archived: bool,
     #[serde(default)]
@@ -95,7 +95,7 @@ pub struct Session {
 }
 
 impl Session {
-        /// Display title: prefers title, falls back to truncated first_prompt
+    /// Display title: prefers title, falls back to truncated first_prompt
     pub fn display_title(&self) -> String {
         if let Some(t) = &self.title {
             let t = t.trim();
@@ -153,7 +153,7 @@ pub fn parse_ts_value(v: &serde_json::Value) -> Option<DateTime<Utc>> {
     match v {
         serde_json::Value::Number(n) => {
             if let Some(ms) = n.as_i64() {
-                                // Heuristic: epoch ms > 10^12; epoch seconds > 10^9
+                // Heuristic: epoch ms > 10^12; epoch seconds > 10^9
                 if ms > 1_000_000_000_000 {
                     DateTime::from_timestamp_millis(ms)
                 } else if ms > 1_000_000_000 {
@@ -162,14 +162,15 @@ pub fn parse_ts_value(v: &serde_json::Value) -> Option<DateTime<Utc>> {
                     None
                 }
             } else {
-                n.as_f64().and_then(|f| DateTime::from_timestamp_millis((f * 1000.0) as i64))
+                n.as_f64()
+                    .and_then(|f| DateTime::from_timestamp_millis((f * 1000.0) as i64))
             }
         }
         serde_json::Value::String(s) => {
             if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
                 return Some(dt.with_timezone(&Utc));
             }
-                        // Try omp directory-name style times like "2026-11-17T09-40-38-584Z" (needs 23 ASCII bytes to avoid slice panics)
+            // Try omp directory-name style times like "2026-11-17T09-40-38-584Z" (needs 23 ASCII bytes to avoid slice panics)
             if s.len() >= 23 && s.is_ascii() {
                 let norm = format!(
                     "{}-{}-{}T{}:{}:{}.{}Z",
@@ -179,7 +180,7 @@ pub fn parse_ts_value(v: &serde_json::Value) -> Option<DateTime<Utc>> {
                     &s[11..13],
                     &s[14..16],
                     &s[17..19],
-                    &s[20..23].trim_end_matches('-')
+                    s[20..23].trim_end_matches('-')
                 );
                 if let Ok(dt) = DateTime::parse_from_rfc3339(&norm) {
                     return Some(dt.with_timezone(&Utc));

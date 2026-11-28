@@ -88,13 +88,25 @@ impl Trash {
         let short: String = session_id.chars().take(12).collect();
         let sanitized: String = short
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
-        let mut dir = self.base.join(agent_key).join(format!("{}_{}", ts, sanitized));
+        let mut dir = self
+            .base
+            .join(agent_key)
+            .join(format!("{}_{}", ts, sanitized));
         let mut n = 1;
         while dir.exists() {
             n += 1;
-            dir = self.base.join(agent_key).join(format!("{}_{}-{}", ts, sanitized, n));
+            dir = self
+                .base
+                .join(agent_key)
+                .join(format!("{}_{}-{}", ts, sanitized, n));
         }
         Ok(dir)
     }
@@ -107,7 +119,12 @@ impl Trash {
                 for m in &plan.file_moves {
                     freed += size_of_path(&m.path);
                 }
-                Ok(ExecReport { mode, freed_bytes: freed, entry_id: None, notes: plan.summary_lines() })
+                Ok(ExecReport {
+                    mode,
+                    freed_bytes: freed,
+                    entry_id: None,
+                    notes: plan.summary_lines(),
+                })
             }
             ExecMode::Hard => self.execute_hard(plan),
             ExecMode::Trash => self.execute_trash(plan),
@@ -126,9 +143,11 @@ impl Trash {
         for m in &plan.file_moves {
             freed += size_of_path(&m.path);
             if m.path.is_dir() {
-                fs::remove_dir_all(&m.path).with_context(|| format!("删除目录 {}", m.path.display()))?;
+                fs::remove_dir_all(&m.path)
+                    .with_context(|| format!("删除目录 {}", m.path.display()))?;
             } else if m.path.exists() {
-                fs::remove_file(&m.path).with_context(|| format!("删除文件 {}", m.path.display()))?;
+                fs::remove_file(&m.path)
+                    .with_context(|| format!("删除文件 {}", m.path.display()))?;
             }
         }
         // 3. Index filtering (removed rows are not snapshotted to disk, but they are still removed)
@@ -143,7 +162,12 @@ impl Trash {
         for w in &plan.warnings {
             notes.push(format!("注意: {}", w));
         }
-        Ok(ExecReport { mode: ExecMode::Hard, freed_bytes: freed, entry_id: None, notes })
+        Ok(ExecReport {
+            mode: ExecMode::Hard,
+            freed_bytes: freed,
+            entry_id: None,
+            notes,
+        })
     }
 
     fn execute_trash(&self, plan: &DeletePlan) -> Result<ExecReport> {
@@ -186,7 +210,9 @@ impl Trash {
         let mut freed = 0u64;
         for (i, m) in plan.file_moves.iter().enumerate() {
             if !m.path.exists() {
-                manifest.skipped.push(format!("不存在,跳过: {}", m.path.display()));
+                manifest
+                    .skipped
+                    .push(format!("不存在,跳过: {}", m.path.display()));
                 continue;
             }
             let size = size_of_path(&m.path);
@@ -198,13 +224,19 @@ impl Trash {
                     freed += size;
                     manifest.files.push(FileEntry {
                         original: m.path.display().to_string(),
-                        stored: format!("{}/{}", i, stored.file_name().unwrap_or_default().to_string_lossy()),
+                        stored: format!(
+                            "{}/{}",
+                            i,
+                            stored.file_name().unwrap_or_default().to_string_lossy()
+                        ),
                         is_dir,
                         size,
                     });
                 }
                 Err(e) => {
-                    manifest.skipped.push(format!("移动失败,跳过: {} ({})", m.path.display(), e));
+                    manifest
+                        .skipped
+                        .push(format!("移动失败,跳过: {} ({})", m.path.display(), e));
                 }
             }
         }
@@ -237,10 +269,7 @@ impl Trash {
         if !db.exists() {
             return Ok(()); // db missing, skip
         }
-        let conn = match dbutil::open_write(db) {
-            Ok(c) => c,
-            Err(e) => return Err(e),
-        };
+        let conn = dbutil::open_write(db)?;
         conn.execute_batch("BEGIN IMMEDIATE")
             .map_err(|_| dbutil::bail_locked(db))?;
         let result = (|| -> Result<()> {
@@ -329,7 +358,11 @@ impl Trash {
         fs::remove_dir_all(&dir).with_context(|| format!("删除 {}", dir.display()))?;
         // Also remove the now-empty agent directory
         if let Some(parent) = dir.parent() {
-            if parent != self.base && fs::read_dir(parent).map(|mut it| it.next().is_none()).unwrap_or(false) {
+            if parent != self.base
+                && fs::read_dir(parent)
+                    .map(|mut it| it.next().is_none())
+                    .unwrap_or(false)
+            {
                 let _ = fs::remove_dir(parent);
             }
         }
@@ -340,12 +373,16 @@ impl Trash {
     pub fn empty(&self) -> Result<(usize, u64)> {
         let mut count = 0usize;
         let mut bytes = 0u64;
-        let Ok(agent_dirs) = fs::read_dir(&self.base) else { return Ok((0, 0)) };
+        let Ok(agent_dirs) = fs::read_dir(&self.base) else {
+            return Ok((0, 0));
+        };
         for ad in agent_dirs.flatten() {
             if !ad.path().is_dir() {
                 continue;
             }
-            let Ok(entries) = fs::read_dir(ad.path()) else { continue };
+            let Ok(entries) = fs::read_dir(ad.path()) else {
+                continue;
+            };
             for e in entries.flatten() {
                 let p = e.path();
                 if !p.is_dir() || !p.join("manifest.json").exists() {
@@ -363,9 +400,13 @@ impl Trash {
     /// List trash entries.
     pub fn list(&self) -> Vec<Manifest> {
         let mut out = Vec::new();
-        let Ok(agent_dirs) = fs::read_dir(&self.base) else { return out };
+        let Ok(agent_dirs) = fs::read_dir(&self.base) else {
+            return out;
+        };
         for ad in agent_dirs.flatten() {
-            let Ok(entries) = fs::read_dir(ad.path()) else { continue };
+            let Ok(entries) = fs::read_dir(ad.path()) else {
+                continue;
+            };
             for e in entries.flatten() {
                 let mf = e.path().join("manifest.json");
                 if let Ok(s) = fs::read_to_string(&mf) {
@@ -435,7 +476,7 @@ impl Trash {
             if let Some(parent) = original.parent() {
                 fs::create_dir_all(parent)?;
             }
-            match move_into(&stored, &original.parent().unwrap()) {
+            match move_into(&stored, original.parent().unwrap()) {
                 Ok(_) => notes.push(format!("已还原: {}", f.original)),
                 Err(e) => notes.push(format!("还原失败 {}: {}", f.original, e)),
             }
@@ -467,7 +508,9 @@ impl Trash {
             }
             let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
             if let Some(obj) = v.as_object_mut() {
-                let entries = obj.entry("entries").or_insert_with(|| serde_json::Value::Array(vec![]));
+                let entries = obj
+                    .entry("entries")
+                    .or_insert_with(|| serde_json::Value::Array(vec![]));
                 if let Some(arr) = entries.as_array_mut() {
                     for e in &je.entries {
                         arr.push(e.clone());
@@ -513,7 +556,10 @@ fn filter_jsonl_file(f: &JsonlFilter, record_dir: Option<&Path>) -> Result<usize
     }
     // Write back atomically
     let tmp = f.path.with_extension("tmp-rewrite");
-    fs::write(&tmp, kept.join("\n") + if kept.is_empty() { "" } else { "\n" })?;
+    fs::write(
+        &tmp,
+        kept.join("\n") + if kept.is_empty() { "" } else { "\n" },
+    )?;
     fs::rename(&tmp, &f.path)?;
     if let Some(dir) = record_dir {
         let rec: Vec<serde_json::Value> = removed
@@ -585,7 +631,11 @@ fn collect_side_records(entry: &Path, manifest: &mut Manifest) -> Result<()> {
     if p.exists() {
         for line in fs::read_to_string(&p)?.lines() {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                let path = v.get("path").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                let path = v
+                    .get("path")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let mut lines = Vec::new();
                 if let Some(arr) = v.get("lines").and_then(|l| l.as_array()) {
                     for it in arr {
@@ -607,13 +657,19 @@ fn collect_side_records(entry: &Path, manifest: &mut Manifest) -> Result<()> {
     if p.exists() {
         for line in fs::read_to_string(&p)?.lines() {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                let path = v.get("path").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                let path = v
+                    .get("path")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let entries = v
                     .get("entries")
                     .and_then(|e| e.as_array())
                     .cloned()
                     .unwrap_or_default();
-                manifest.json_entries_removed.push(JsonEntriesRemoved { path, entries });
+                manifest
+                    .json_entries_removed
+                    .push(JsonEntriesRemoved { path, entries });
             }
         }
     }

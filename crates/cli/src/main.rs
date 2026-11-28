@@ -242,7 +242,19 @@ fn main() -> anyhow::Result<()> {
             sort,
             format,
             json,
-        }) => cmd::list(agent, project, older_than, min_size, search, limit, sort, Some(format), json, verbose, by),
+        }) => cmd::list(
+            agent,
+            project,
+            older_than,
+            min_size,
+            search,
+            limit,
+            sort,
+            Some(format),
+            json,
+            verbose,
+            by,
+        ),
         Some(Cmd::Show { id, agent, meta }) => cmd::show(id, agent, meta),
         Some(Cmd::Stats {
             agent,
@@ -331,12 +343,23 @@ fn main() -> anyhow::Result<()> {
             )
         }
         Some(Cmd::Export { id, agent, out }) => cmd::export(id, agent, out),
-        Some(Cmd::Restore { entry, limit, all, format }) => {
+        Some(Cmd::Restore {
+            entry,
+            limit,
+            all,
+            format,
+        }) => {
             eprintln!("[deprecated] restore has been merged into trash, use: agent-sessions trash --restore <entry>");
             cmd::trash(None, entry, false, false, limit, all, Some(format))
         }
-        Some(Cmd::Trash { restore, purge, empty, yes, limit, all, format }) => {
-            cmd::trash(restore, purge, empty, yes, limit, all, Some(format))
-        }
+        Some(Cmd::Trash {
+            restore,
+            purge,
+            empty,
+            yes,
+            limit,
+            all,
+            format,
+        }) => cmd::trash(restore, purge, empty, yes, limit, all, Some(format)),
     }
 }

@@ -32,10 +32,19 @@ fn user_text(obj: &Value) -> Option<String> {
     if obj.get("type")?.as_str()? != "user" {
         return None;
     }
-    if obj.get("isSidechain").and_then(|v| v.as_bool()).unwrap_or(false)
+    if obj
+        .get("isSidechain")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
         || obj.get("isMeta").and_then(|v| v.as_bool()).unwrap_or(false)
-        || obj.get("isCompactSummary").and_then(|v| v.as_bool()).unwrap_or(false)
-        || obj.get("isVisibleInTranscriptOnly").and_then(|v| v.as_bool()).unwrap_or(false)
+        || obj
+            .get("isCompactSummary")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        || obj
+            .get("isVisibleInTranscriptOnly")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
     {
         return None;
     }
@@ -50,7 +59,9 @@ fn user_text(obj: &Value) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         Value::Array(arr) => arr.iter().find_map(|item| {
             if item.get("type")?.as_str()? == "text" {
-                item.get("text").and_then(|t| t.as_str()).map(|s| s.to_string())
+                item.get("text")
+                    .and_then(|t| t.as_str())
+                    .map(|s| s.to_string())
             } else {
                 None
             }
@@ -85,7 +96,10 @@ pub fn analyze_cc_jsonl(path: &Path) -> CcScan {
     };
     for obj in parse_jsonl_lines(&head) {
         if out.cwd.is_none() {
-            out.cwd = obj.get("cwd").and_then(|v| v.as_str()).map(|s| s.to_string());
+            out.cwd = obj
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
         }
         if out.created.is_none() {
             out.created = obj.get("timestamp").and_then(parse_epoch_ts);
@@ -161,7 +175,9 @@ pub fn export_cc_like(path: &Path, assistant_label: &str) -> Result<String> {
     const CAP: usize = 2 * 1024 * 1024;
     for line in reader.lines() {
         let Ok(line) = line else { continue };
-        let Ok(obj) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(obj) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         let t = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match t {
             "user" => {
@@ -173,7 +189,11 @@ pub fn export_cc_like(path: &Path, assistant_label: &str) -> Result<String> {
                 }
             }
             "assistant" => {
-                if obj.get("isSidechain").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if obj
+                    .get("isSidechain")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
                     continue;
                 }
                 let mut parts = Vec::new();
@@ -198,7 +218,11 @@ pub fn export_cc_like(path: &Path, assistant_label: &str) -> Result<String> {
                             ts,
                             parts.join("\n\n")
                         )),
-                        None => buf.push(format!("## 🤖 {}\n\n{}\n", assistant_label, parts.join("\n\n"))),
+                        None => buf.push(format!(
+                            "## 🤖 {}\n\n{}\n",
+                            assistant_label,
+                            parts.join("\n\n")
+                        )),
                     }
                 }
             }

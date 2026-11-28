@@ -26,10 +26,22 @@ pub struct Span {
 
 impl Span {
     fn plain(text: impl Into<String>) -> Self {
-        Span { text: text.into(), color: None, bold: false, italic: false, dim: false }
+        Span {
+            text: text.into(),
+            color: None,
+            bold: false,
+            italic: false,
+            dim: false,
+        }
     }
     fn styled(text: impl Into<String>, color: C, bold: bool, italic: bool, dim: bool) -> Self {
-        Span { text: text.into(), color: Some(color), bold, italic, dim }
+        Span {
+            text: text.into(),
+            color: Some(color),
+            bold,
+            italic,
+            dim,
+        }
     }
 }
 
@@ -73,7 +85,7 @@ pub fn build_transcript_lines(
             Role::Assistant => ("●", C::Green),
             Role::Other => ("○", C::Gray),
         };
-                // Role line: ● You ... with right-aligned gray timestamp (real agent transcript layout)
+        // Role line: ● You ... with right-aligned gray timestamp (real agent transcript layout)
         let mut spans = vec![
             Span::styled(format!("{} ", icon), color, true, false, false),
             Span::styled(b.label.clone(), color, true, false, false),
@@ -110,7 +122,7 @@ pub fn render_markdown_lines(body: &str, width: u16) -> Vec<MLine> {
         let t = raw.trim_end();
         let tt = t.trim_start();
 
-                // Fenced code block
+        // Fenced code block
         if tt.starts_with("```") {
             if in_code {
                 out.extend(flush_code(&code, &lang));
@@ -129,8 +141,9 @@ pub fn render_markdown_lines(body: &str, width: u16) -> Vec<MLine> {
             continue;
         }
 
-                // Table block (consecutive lines starting with '|')
-        if tt.starts_with('|') && i + 1 < lines.len() && lines[i + 1].trim_start().starts_with('|') {
+        // Table block (consecutive lines starting with '|')
+        if tt.starts_with('|') && i + 1 < lines.len() && lines[i + 1].trim_start().starts_with('|')
+        {
             let start = i;
             while i < lines.len() && lines[i].trim_start().starts_with('|') {
                 i += 1;
@@ -139,14 +152,14 @@ pub fn render_markdown_lines(body: &str, width: u16) -> Vec<MLine> {
             continue;
         }
 
-                // Horizontal rule (--- / *** / ___)
+        // Horizontal rule (--- / *** / ___)
         if is_hr(tt) {
             out.push(hr(inner_w));
             i += 1;
             continue;
         }
 
-                // Heading
+        // Heading
         if tt.starts_with('#') {
             let level = tt.chars().take_while(|&c| c == '#').count();
             let after = &tt[level..];
@@ -154,7 +167,13 @@ pub fn render_markdown_lines(body: &str, width: u16) -> Vec<MLine> {
                 let text = after.trim().to_string();
                 let spans = match level {
                     1..=2 => vec![Span::styled(text, C::Yellow, true, false, false)],
-                    _ => vec![Span { text, color: None, bold: true, italic: false, dim: false }],
+                    _ => vec![Span {
+                        text,
+                        color: None,
+                        bold: true,
+                        italic: false,
+                        dim: false,
+                    }],
                 };
                 out.push(line(spans));
                 i += 1;
@@ -162,7 +181,7 @@ pub fn render_markdown_lines(body: &str, width: u16) -> Vec<MLine> {
             }
         }
 
-                // Blockquote
+        // Blockquote
         if tt.starts_with('>') {
             let content = tt.trim_start_matches('>').trim_start();
             out.push(line(vec![Span::styled(
@@ -176,12 +195,18 @@ pub fn render_markdown_lines(body: &str, width: u16) -> Vec<MLine> {
             continue;
         }
 
-                // Unordered list
+        // Unordered list
         if let Some(rest) = bullet_rest(tt) {
             let indent = tt.len() - tt.trim_start().len();
             let marker = if indent >= 2 { "◦ " } else { "• " };
             let mut spans = vec![Span::plain(" ".repeat(indent))];
-            spans.push(Span::styled(marker.to_string(), C::Cyan, false, false, false));
+            spans.push(Span::styled(
+                marker.to_string(),
+                C::Cyan,
+                false,
+                false,
+                false,
+            ));
             spans.extend(inline_spans(rest, None, false, false, false));
             out.push(line(spans));
             i += 1;
@@ -192,15 +217,15 @@ pub fn render_markdown_lines(body: &str, width: u16) -> Vec<MLine> {
         i += 1;
     }
     if in_code {
-                out.extend(flush_code(&code, &lang)); // fallback for an unclosed fence
+        out.extend(flush_code(&code, &lang)); // fallback for an unclosed fence
     }
     out
 }
 
 fn bullet_rest(tt: &str) -> Option<&str> {
     for m in ["- ", "* ", "+ "] {
-        if tt.starts_with(m) {
-            return Some(&tt[m.len()..]);
+        if let Some(rest) = tt.strip_prefix(m) {
+            return Some(rest);
         }
     }
     None
@@ -260,45 +285,69 @@ fn inline_spans(s: &str, color: Option<C>, bold: bool, italic: bool, dim: bool) 
         let c = rest.find('`');
         let i = rest.find('*');
         let Some(p) = [b, c, i].into_iter().flatten().min() else {
-            spans.push(Span { text: rest.clone(), color, bold, italic, dim });
+            spans.push(Span {
+                text: rest.clone(),
+                color,
+                bold,
+                italic,
+                dim,
+            });
             break;
         };
         if p > 0 {
-            spans.push(Span { text: rest[..p].to_string(), color, bold, italic, dim });
+            spans.push(Span {
+                text: rest[..p].to_string(),
+                color,
+                bold,
+                italic,
+                dim,
+            });
         }
         let after = &rest[p..];
-        if after.starts_with('`') {
-            match after[1..].find('`') {
+        if let Some(body) = after.strip_prefix('`') {
+            match body.find('`') {
                 Some(e) => {
                     spans.push(Span::styled(
-                        after[1..1 + e].to_string(),
+                        body[..e].to_string(),
                         C::Cyan,
                         false,
                         false,
                         false,
                     ));
-                    rest = after[1 + e + 1..].to_string();
+                    rest = body[e + 1..].to_string();
                 }
                 None => {
-                    spans.push(Span { text: after.to_string(), color, bold, italic, dim });
+                    spans.push(Span {
+                        text: after.to_string(),
+                        color,
+                        bold,
+                        italic,
+                        dim,
+                    });
                     break;
                 }
             }
-        } else if after.starts_with("**") {
-            match after[2..].find("**") {
+        } else if let Some(body) = after.strip_prefix("**") {
+            match body.find("**") {
                 Some(e) => {
                     spans.push(Span {
-                        text: after[2..2 + e].to_string(),
+                        text: body[..e].to_string(),
                         color,
                         bold: true,
                         italic,
                         dim,
                     });
-                    rest = after[2 + e + 2..].to_string();
+                    rest = body[e + 2..].to_string();
                 }
                 None => {
-                    spans.push(Span { text: "**".to_string(), color, bold, italic, dim });
-                    rest = after[2..].to_string();
+                    spans.push(Span {
+                        text: "**".to_string(),
+                        color,
+                        bold,
+                        italic,
+                        dim,
+                    });
+                    rest = body.to_string();
                 }
             }
         } else {
@@ -314,7 +363,13 @@ fn inline_spans(s: &str, color: Option<C>, bold: bool, italic: bool, dim: bool) 
                     rest = after[1 + e + 1..].to_string();
                 }
                 None => {
-                    spans.push(Span { text: "*".to_string(), color, bold, italic, dim });
+                    spans.push(Span {
+                        text: "*".to_string(),
+                        color,
+                        bold,
+                        italic,
+                        dim,
+                    });
                     rest = after[1..].to_string();
                 }
             }
@@ -342,13 +397,12 @@ fn table_lines(rows: &[&str], width: u16) -> Vec<MLine> {
             t.split('|').map(|c| c.trim().to_string()).collect()
         })
         .collect();
-        // Drop |---|---| separator rows
+    // Drop |---|---| separator rows
     let data: Vec<&Vec<String>> = parsed
         .iter()
         .filter(|r| {
-            !r.iter().all(|c| {
-                !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':' || ch == ' ')
-            })
+            !r.iter()
+                .all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':' || ch == ' '))
         })
         .collect();
     if data.is_empty() {
@@ -418,8 +472,8 @@ pub fn lines_to_ansi(lines: &[MLine], colored: bool) -> String {
             line.push_str(&s.text);
         }
         if colored {
-                        // Any colored span requires a reset at end of line,
-                        // otherwise the newline would inherit the previous line's color
+            // Any colored span requires a reset at end of line,
+            // otherwise the newline would inherit the previous line's color
             if cur.is_some() {
                 line.push_str("\x1b[0m");
                 cur = None;

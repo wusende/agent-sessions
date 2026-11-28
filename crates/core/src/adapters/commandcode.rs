@@ -14,7 +14,9 @@ pub struct CommandCodeAdapter {
 
 impl CommandCodeAdapter {
     pub fn from_home(home: &Path) -> Self {
-        Self { root: home.join(".commandcode") }
+        Self {
+            root: home.join(".commandcode"),
+        }
     }
 }
 
@@ -102,12 +104,19 @@ impl AgentAdapter for CommandCodeAdapter {
             })
             .collect();
         let mut all: Vec<Session> = sessions.into_iter().flatten().collect();
-        all.sort_by(|a, b| b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default()));
+        all.sort_by(|a, b| {
+            b.updated
+                .unwrap_or_default()
+                .cmp(&a.updated.unwrap_or_default())
+        });
         Ok(all)
     }
 
     fn plan_delete(&self, session: &Session) -> Result<DeletePlan> {
-        let mut plan = DeletePlan { session: session.clone(), ..Default::default() };
+        let mut plan = DeletePlan {
+            session: session.clone(),
+            ..Default::default()
+        };
         for key in ["jsonl", "meta", "checkpoints", "file_history"] {
             if let Some(p) = session.source.get(key).and_then(|v| v.as_str()) {
                 let path = PathBuf::from(p);

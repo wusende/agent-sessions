@@ -14,7 +14,11 @@ pub struct OpencodeAdapter {
 impl OpencodeAdapter {
     pub fn from_home(home: &Path) -> Self {
         Self {
-            db: home.join(".local").join("share").join("opencode").join("opencode.db"),
+            db: home
+                .join(".local")
+                .join("share")
+                .join("opencode")
+                .join("opencode.db"),
         }
     }
 }
@@ -47,15 +51,20 @@ impl AgentAdapter for OpencodeAdapter {
             }
             let sql = format!("SELECT session_id, COALESCE(SUM(LENGTH(data)),0) AS sz FROM \"{table}\" GROUP BY session_id");
             for r in dbutil::select_rows_json(&conn, &sql)? {
-                let Some(sid) = r.get("session_id").and_then(|v| v.as_str()) else { continue };
+                let Some(sid) = r.get("session_id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
                 let sz = r.get("sz").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
                 *db_size.entry(sid.to_string()).or_insert(0) += sz;
             }
         }
         if dbutil::table_exists(&conn, "message") {
-            let sql = "SELECT session_id, COUNT(*) AS c FROM message GROUP BY session_id".to_string();
+            let sql =
+                "SELECT session_id, COUNT(*) AS c FROM message GROUP BY session_id".to_string();
             for r in dbutil::select_rows_json(&conn, &sql)? {
-                let Some(sid) = r.get("session_id").and_then(|v| v.as_str()) else { continue };
+                let Some(sid) = r.get("session_id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
                 let c = r.get("c").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
                 msg_count.insert(sid.to_string(), c);
             }
@@ -104,12 +113,19 @@ impl AgentAdapter for OpencodeAdapter {
                 source: json!({}),
             });
         }
-        sessions.sort_by(|a, b| b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default()));
+        sessions.sort_by(|a, b| {
+            b.updated
+                .unwrap_or_default()
+                .cmp(&a.updated.unwrap_or_default())
+        });
         Ok(sessions)
     }
 
     fn plan_delete(&self, session: &Session) -> Result<DeletePlan> {
-        let mut plan = DeletePlan { session: session.clone(), ..Default::default() };
+        let mut plan = DeletePlan {
+            session: session.clone(),
+            ..Default::default()
+        };
         let conn = dbutil::open_read_only(&self.db)?;
         let id = super::sqlsafe(&session.id);
         // All descendants (incl. grandchildren), with a depth cap for cycle safety
@@ -132,7 +148,9 @@ impl AgentAdapter for OpencodeAdapter {
                     table: t.to_string(),
                     sql: format!("SELECT * FROM \"{t}\" WHERE session_id IN ('{in_list}')"),
                 });
-                deletes.push(format!("DELETE FROM \"{t}\" WHERE session_id IN ('{in_list}')"));
+                deletes.push(format!(
+                    "DELETE FROM \"{t}\" WHERE session_id IN ('{in_list}')"
+                ));
             }
         }
         deletes.push(format!("DELETE FROM session WHERE id IN ('{in_list}')"));
@@ -159,14 +177,19 @@ impl AgentAdapter for OpencodeAdapter {
         let conn = dbutil::open_read_only(&self.db)?;
         let id = super::sqlsafe(&session.id);
         let mut out = String::from("# 会话导出(opencode)\n\n");
-        let sql = format!("SELECT data, time_created FROM message WHERE session_id='{id}' ORDER BY time_created");
+        let sql = format!(
+            "SELECT data, time_created FROM message WHERE session_id='{id}' ORDER BY time_created"
+        );
         let rows = dbutil::select_rows_json(&conn, &sql)?;
         let mut count = 0;
         for r in rows {
             let data = r
                 .get("data")
                 .cloned()
-                .map(|v| serde_json::from_str::<serde_json::Value>(v.as_str().unwrap_or("")).unwrap_or(serde_json::Value::Null))
+                .map(|v| {
+                    serde_json::from_str::<serde_json::Value>(v.as_str().unwrap_or(""))
+                        .unwrap_or(serde_json::Value::Null)
+                })
                 .unwrap_or(serde_json::Value::Null);
             let role = data
                 .get("role")
@@ -188,7 +211,12 @@ impl AgentAdapter for OpencodeAdapter {
                 .and_then(super::cc_common::fmt_short_any)
                 .map(|t| format!("⏱ {}\n\n", t))
                 .unwrap_or_default();
-            out.push_str(&format!("## {}\n\n{}{}\n\n", who, ts_line, texts.join("\n\n")));
+            out.push_str(&format!(
+                "## {}\n\n{}{}\n\n",
+                who,
+                ts_line,
+                texts.join("\n\n")
+            ));
             count += 1;
             if count > 400 {
                 out.push_str("\n> (消息过多,导出已截断)\n");

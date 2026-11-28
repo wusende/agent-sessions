@@ -13,14 +13,16 @@ pub struct ZcodeAdapter {
 
 impl ZcodeAdapter {
     pub fn from_home(home: &Path) -> Self {
-        Self { root: home.join(".zcode").join("cli") }
+        Self {
+            root: home.join(".zcode").join("cli"),
+        }
     }
 
     pub fn db_path(&self) -> PathBuf {
         self.root.join("db").join("db.sqlite")
     }
 
-        /// Session-keyed directories/files
+    /// Session-keyed directories/files
     fn session_paths(&self, id: &str) -> Vec<PathBuf> {
         let mut v = Vec::new();
         let d = self.root.join("agents").join(id);
@@ -77,7 +79,7 @@ impl AgentAdapter for ZcodeAdapter {
         }
         let rows = dbutil::select_rows_json(&conn, "SELECT * FROM session")?;
 
-                // One GROUP BY pass for content sizes and message counts, replacing 3-4 small queries per session
+        // One GROUP BY pass for content sizes and message counts, replacing 3-4 small queries per session
         let mut db_size: std::collections::HashMap<String, u64> = Default::default();
         let mut msg_count: std::collections::HashMap<String, u64> = Default::default();
         for table in ["message", "part", "session_entry"] {
@@ -86,15 +88,20 @@ impl AgentAdapter for ZcodeAdapter {
             }
             let sql = format!("SELECT session_id, COALESCE(SUM(LENGTH(data)),0) AS sz FROM \"{table}\" GROUP BY session_id");
             for r in dbutil::select_rows_json(&conn, &sql)? {
-                let Some(sid) = r.get("session_id").and_then(|v| v.as_str()) else { continue };
+                let Some(sid) = r.get("session_id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
                 let sz = r.get("sz").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
                 *db_size.entry(sid.to_string()).or_insert(0) += sz;
             }
         }
         if dbutil::table_exists(&conn, "message") {
-            let sql = "SELECT session_id, COUNT(*) AS c FROM message GROUP BY session_id".to_string();
+            let sql =
+                "SELECT session_id, COUNT(*) AS c FROM message GROUP BY session_id".to_string();
             for r in dbutil::select_rows_json(&conn, &sql)? {
-                let Some(sid) = r.get("session_id").and_then(|v| v.as_str()) else { continue };
+                let Some(sid) = r.get("session_id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
                 let c = r.get("c").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
                 msg_count.insert(sid.to_string(), c);
             }
@@ -135,7 +142,7 @@ impl AgentAdapter for ZcodeAdapter {
                 .unwrap_or(false);
             let paths = self.session_paths(&id);
             let mut size: u64 = paths.iter().map(|p| dir_size(p)).sum();
-                        // Sub-agent dirs live under the parent's agents dir; dir_size(parent) already covers them
+            // Sub-agent dirs live under the parent's agents dir; dir_size(parent) already covers them
             if parent_id.is_none() {
                 size += db_size.get(&id).copied().unwrap_or(0);
             }
@@ -162,12 +169,19 @@ impl AgentAdapter for ZcodeAdapter {
                 source: json!({}),
             });
         }
-        sessions.sort_by(|a, b| b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default()));
+        sessions.sort_by(|a, b| {
+            b.updated
+                .unwrap_or_default()
+                .cmp(&a.updated.unwrap_or_default())
+        });
         Ok(sessions)
     }
 
     fn plan_delete(&self, session: &Session) -> Result<DeletePlan> {
-        let mut plan = DeletePlan { session: session.clone(), ..Default::default() };
+        let mut plan = DeletePlan {
+            session: session.clone(),
+            ..Default::default()
+        };
         let db = self.db_path();
         if !db.exists() {
             bail!("db.sqlite 不存在");
@@ -175,13 +189,13 @@ impl AgentAdapter for ZcodeAdapter {
         let conn = dbutil::open_read_only(&db)?;
         let id = super::sqlsafe(&session.id);
 
-                // All descendants (incl. grand-child sub-agents), depth-capped to guard against cycles
+        // All descendants (incl. grand-child sub-agents), depth-capped to guard against cycles
         let all_ids: Vec<String> = dbutil::descendant_ids(&conn, "session", &id, 8)?;
         let child_count = all_ids.len().saturating_sub(1);
         let all_sqlsafe: Vec<String> = all_ids.iter().map(|i| super::sqlsafe(i)).collect();
         let in_list = all_sqlsafe.join("','");
 
-                // Snapshots (restore order): session rows (parent → child) → content tables
+        // Snapshots (restore order): session rows (parent → child) → content tables
         let mut snapshots = Vec::new();
         for sid in &all_sqlsafe {
             snapshots.push(SnapshotQuery {
@@ -202,13 +216,15 @@ impl AgentAdapter for ZcodeAdapter {
         ];
         let mut deletes = Vec::new();
         for t in content_tables {
-                        // Defensive: include only tables that exist and have a session_id column
+            // Defensive: include only tables that exist and have a session_id column
             if dbutil::table_exists(&conn, t) && dbutil::has_column(&conn, t, "session_id") {
                 snapshots.push(SnapshotQuery {
                     table: t.to_string(),
                     sql: format!("SELECT * FROM \"{t}\" WHERE session_id IN ('{in_list}')"),
                 });
-                deletes.push(format!("DELETE FROM \"{t}\" WHERE session_id IN ('{in_list}')"));
+                deletes.push(format!(
+                    "DELETE FROM \"{t}\" WHERE session_id IN ('{in_list}')"
+                ));
             }
         }
         deletes.push(format!("DELETE FROM session WHERE id IN ('{in_list}')"));
@@ -222,13 +238,14 @@ impl AgentAdapter for ZcodeAdapter {
             )),
         });
 
-                // Directories/files
+        // Directories/files
         for sid in &all_ids {
             for p in self.session_paths(sid) {
                 plan.file_moves.push(FileMove { path: p });
             }
         }
-        plan.warnings.push("workspace/draft-* 工作区为用户文件,保留不动".into());
+        plan.warnings
+            .push("workspace/draft-* 工作区为用户文件,保留不动".into());
         Ok(plan)
     }
 
@@ -241,8 +258,10 @@ impl AgentAdapter for ZcodeAdapter {
         let conn = dbutil::open_read_only(&db)?;
         let id = super::sqlsafe(&session.id);
         let mut out = String::from("# 会话导出(ZCode)\n\n");
-                // message rows + part text
-        let sql = format!("SELECT data, time_created FROM message WHERE session_id='{id}' ORDER BY time_created");
+        // message rows + part text
+        let sql = format!(
+            "SELECT data, time_created FROM message WHERE session_id='{id}' ORDER BY time_created"
+        );
         let rows = dbutil::select_rows_json(&conn, &sql)?;
         let mut count = 0;
         for r in rows {
@@ -267,7 +286,12 @@ impl AgentAdapter for ZcodeAdapter {
                 .and_then(super::cc_common::fmt_short_any)
                 .map(|t| format!("⏱ {}\n\n", t))
                 .unwrap_or_default();
-            out.push_str(&format!("## {}\n\n{}{}\n\n", who, ts_line, texts.join("\n\n")));
+            out.push_str(&format!(
+                "## {}\n\n{}{}\n\n",
+                who,
+                ts_line,
+                texts.join("\n\n")
+            ));
             count += 1;
             if count > 400 {
                 out.push_str("\n> (消息过多,导出已截断)\n");
@@ -275,8 +299,9 @@ impl AgentAdapter for ZcodeAdapter {
             }
         }
         if count == 0 {
-                        // Fallback: try the part table
-            let sql = format!("SELECT data FROM part WHERE session_id='{id}' ORDER BY time_created");
+            // Fallback: try the part table
+            let sql =
+                format!("SELECT data FROM part WHERE session_id='{id}' ORDER BY time_created");
             if let Ok(rows) = dbutil::select_rows_json(&conn, &sql) {
                 for r in rows {
                     let data = r.get("data").cloned().unwrap_or(Value::Null);

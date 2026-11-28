@@ -12,7 +12,9 @@ pub struct PiAdapter {
 
 impl PiAdapter {
     pub fn from_home(home: &Path) -> Self {
-        Self { root: home.join(".pi").join("agent") }
+        Self {
+            root: home.join(".pi").join("agent"),
+        }
     }
 }
 
@@ -38,7 +40,11 @@ impl AgentAdapter for PiAdapter {
                 .map(|s| s.to_string_lossy().trim_matches('-').to_string());
             for e in std::fs::read_dir(&proj_path)?.flatten() {
                 let path = e.path();
-                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 if !(name.ends_with(".json") || name.ends_with(".jsonl")) {
                     continue;
                 }
@@ -47,7 +53,10 @@ impl AgentAdapter for PiAdapter {
                     .trim_end_matches(".json")
                     .to_string();
                 let meta = std::fs::metadata(&path).ok();
-                let mtime = meta.as_ref().and_then(|m| m.modified().ok()).map(|t| t.into());
+                let mtime = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .map(|t| t.into());
                 let size = meta.map(|m| m.len()).unwrap_or(0);
                 sessions.push(Session {
                     id,
@@ -65,16 +74,22 @@ impl AgentAdapter for PiAdapter {
                     parent_id: None,
                     archived: false,
                     source: json!({ "path": path.display().to_string() }),
-                    ..Default::default()
                 });
             }
         }
-        sessions.sort_by(|a, b| b.updated.unwrap_or_default().cmp(&a.updated.unwrap_or_default()));
+        sessions.sort_by(|a, b| {
+            b.updated
+                .unwrap_or_default()
+                .cmp(&a.updated.unwrap_or_default())
+        });
         Ok(sessions)
     }
 
     fn plan_delete(&self, session: &Session) -> Result<DeletePlan> {
-        let mut plan = DeletePlan { session: session.clone(), ..Default::default() };
+        let mut plan = DeletePlan {
+            session: session.clone(),
+            ..Default::default()
+        };
         if let Some(p) = session.source.get("path").and_then(|v| v.as_str()) {
             let path = PathBuf::from(p);
             if path.exists() {
