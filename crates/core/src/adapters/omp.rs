@@ -141,8 +141,7 @@ impl AgentAdapter for OmpAdapter {
             ..Default::default()
         };
         for key in ["dir", "jsonl"] {
-            if let Some(p) = session.source.get(key).and_then(|v| v.as_str()) {
-                let path = PathBuf::from(p);
+            if let Some(path) = session.source_path(key) {
                 if path.exists() {
                     plan.file_moves.push(FileMove { path });
                 }
@@ -154,14 +153,14 @@ impl AgentAdapter for OmpAdapter {
         Ok(plan)
     }
 
+    fn process_names(&self) -> Vec<String> {
+        vec!["omp".into()]
+    }
+
     fn export_markdown(&self, session: &Session) -> Result<String> {
-        let jsonl = PathBuf::from(
-            session
-                .source
-                .get("jsonl")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default(),
-        );
+        let jsonl = session
+            .source_path("jsonl")
+            .ok_or_else(|| anyhow::anyhow!("会话缺少 jsonl 路径信息,无法导出"))?;
         let content = std::fs::read_to_string(&jsonl)?;
         let mut out = String::from("# 会话导出(omp)\n\n");
         for line in content.lines() {

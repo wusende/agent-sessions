@@ -109,22 +109,11 @@ impl AgentAdapter for ClaudeCodeAdapter {
             session: session.clone(),
             ..Default::default()
         };
-        let jsonl = PathBuf::from(
-            session
-                .source
-                .get("jsonl")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default(),
-        );
-        if jsonl.as_os_str().is_empty() || !jsonl.exists() {
-            plan.warnings.push("主 jsonl 不存在,仅清理索引".into());
-        } else {
-            plan.file_moves.push(FileMove {
-                path: jsonl.clone(),
-            });
+        match session.source_path("jsonl") {
+            Some(jsonl) if jsonl.exists() => plan.file_moves.push(FileMove { path: jsonl }),
+            _ => plan.warnings.push("主 jsonl 不存在,仅清理索引".into()),
         }
-        if let Some(dir) = session.source.get("dir").and_then(|v| v.as_str()) {
-            let dir = PathBuf::from(dir);
+        if let Some(dir) = session.source_path("dir") {
             if dir.is_dir() {
                 plan.file_moves.push(FileMove { path: dir });
             }
@@ -149,8 +138,8 @@ impl AgentAdapter for ClaudeCodeAdapter {
             });
         }
         // sessions-index.json cache entries
-        if let Some(pdir) = session.source.get("project_dir").and_then(|v| v.as_str()) {
-            let idx = PathBuf::from(pdir).join("sessions-index.json");
+        if let Some(pdir) = session.source_path("project_dir") {
+            let idx = pdir.join("sessions-index.json");
             if idx.exists() {
                 plan.json_entry_filters.push(JsonEntriesFilter {
                     path: idx,
@@ -161,14 +150,15 @@ impl AgentAdapter for ClaudeCodeAdapter {
         Ok(plan)
     }
 
+    fn process_names(&self) -> Vec<String> {
+        // Claude Code itself runs as `claude` (Node runtimes appear as `node`).
+        vec!["claude".into()]
+    }
+
     fn export_markdown(&self, session: &Session) -> Result<String> {
-        let jsonl = PathBuf::from(
-            session
-                .source
-                .get("jsonl")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default(),
-        );
+        let jsonl = session
+            .source_path("jsonl")
+            .ok_or_else(|| anyhow::anyhow!("会话缺少 jsonl 路径信息,无法导出"))?;
         export_cc_like(&jsonl, "Claude")
     }
 }

@@ -3,7 +3,21 @@ use std::collections::BTreeSet;
 
 use crate::traits::AgentAdapter;
 
-/// Check whether processes with the given names are running (substring match, case-insensitive)
+/// Match a process name against an executable token.
+/// Exact match, or the token followed by a separator (`codex-cli`, `claude.exe`,
+/// `opencode_server`). Plain substring matching is deliberately avoided: `pi`
+/// must not match `pipewire`, `omp` must not match `compton`.
+fn name_matches(process_name: &str, token: &str) -> bool {
+    if process_name == token {
+        return true;
+    }
+    match process_name.strip_prefix(token) {
+        Some(rest) => rest.starts_with(['-', '_', '.', ' ']),
+        None => false,
+    }
+}
+
+/// Check whether processes with the given names are running (exact/prefix match, case-insensitive)
 pub fn find_running_processes(names: &[String]) -> Vec<String> {
     if names.is_empty() {
         return vec![];
@@ -15,7 +29,7 @@ pub fn find_running_processes(names: &[String]) -> Vec<String> {
         let pname = p.name().to_string_lossy().to_lowercase();
         for n in names {
             let n = n.to_lowercase();
-            if !n.is_empty() && pname.contains(&n) {
+            if !n.is_empty() && name_matches(&pname, &n) {
                 found.insert(pname);
                 break;
             }
@@ -50,5 +64,22 @@ pub fn guard(adapter: &dyn AgentAdapter, force: bool) -> Result<Vec<String>> {
             adapter.kind().display_name(),
             list
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_matches;
+
+    #[test]
+    fn process_name_matching_is_not_substring() {
+        assert!(name_matches("codex", "codex"));
+        assert!(name_matches("codex-cli", "codex"));
+        assert!(name_matches("claude.exe", "claude"));
+        assert!(name_matches("opencode_server", "opencode"));
+        // Generic tokens must not match unrelated binaries.
+        assert!(!name_matches("pipewire", "pi"));
+        assert!(!name_matches("compton", "omp"));
+        assert!(!name_matches("codexbar", "codex"));
     }
 }

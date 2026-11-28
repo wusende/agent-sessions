@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::config::{move_into, Config};
 use crate::dbutil;
@@ -60,6 +60,12 @@ pub struct Manifest {
     pub jsonl_removed: Vec<JsonlRemoved>,
     pub json_entries_removed: Vec<JsonEntriesRemoved>,
     pub skipped: Vec<String>,
+    /// Set once every phase finished. A missing value marks an interrupted delete.
+    #[serde(default)]
+    pub completed_at: Option<String>,
+    /// Set after a successful restore. Repeated restores skip DB/index re-insertion.
+    #[serde(default)]
+    pub restored_at: Option<String>,
 }
 
 #[derive(Debug)]
@@ -73,6 +79,18 @@ pub struct ExecReport {
 pub struct Trash {
     pub base: PathBuf,
     pub snapshot_cap: u64,
+}
+
+/// A jsonl filter applied to a copy of the file: kept lines plus the removed ones.
+struct JsonlScanned {
+    kept: Vec<String>,
+    removed: Vec<(usize, String)>,
+}
+
+/// The rewritten document plus removed `entries[]` elements.
+struct JsonEntriesScanned {
+    value: serde_json::Value,
+    removed: Vec<serde_json::Value>,
 }
 
 impl Trash {
@@ -96,17 +114,15 @@ impl Trash {
                 }
             })
             .collect();
-        let mut dir = self
-            .base
-            .join(agent_key)
-            .join(format!("{}_{}", ts, sanitized));
+        let dir_name = |suffix: Option<usize>| match suffix {
+            Some(n) => format!("{}_{}-{}", ts, sanitized, n),
+            None => format!("{}_{}", ts, sanitized),
+        };
+        let mut dir = self.base.join(agent_key).join(dir_name(None));
         let mut n = 1;
         while dir.exists() {
+            dir = self.base.join(agent_key).join(dir_name(Some(n)));
             n += 1;
-            dir = self
-                .base
-                .join(agent_key)
-                .join(format!("{}_{}-{}", ts, sanitized, n));
         }
         Ok(dir)
     }
@@ -152,11 +168,11 @@ impl Trash {
         }
         // 3. Index filtering (removed rows are not snapshotted to disk, but they are still removed)
         for f in &plan.jsonl_filters {
-            let removed = filter_jsonl_file(f, None)?;
+            let removed = apply_jsonl_filter(f)?;
             notes.push(format!("过滤 {}: 移除 {} 行", f.path.display(), removed));
         }
         for f in &plan.json_entry_filters {
-            let removed = filter_json_entries(f, None)?;
+            let removed = apply_json_entries_filter(f)?;
             notes.push(format!("清缓存 {}: 移除 {} 条", f.path.display(), removed));
         }
         for w in &plan.warnings {
@@ -190,25 +206,31 @@ impl Trash {
             jsonl_removed: vec![],
             json_entries_removed: vec![],
             skipped: plan.warnings.clone(),
+            completed_at: None,
+            restored_at: None,
         };
+        // Make the entry discoverable immediately: an interrupted delete must never
+        // leave data removed from the agent without a manifest describing it.
+        write_manifest(&entry, &manifest)?;
 
-        // 1. SQLite: snapshot + delete inside a transaction
+        // 1. SQLite: snapshot + delete inside one transaction. Snapshots are persisted
+        //    to the manifest before COMMIT, so a crash after COMMIT cannot lose them.
+        let mut snapshot_bytes = 0u64;
         for op in &plan.db_ops {
-            let snap = self.run_db_snapshot_and_delete(op)?;
-            if !snap.is_empty() {
-                for (table, rows) in snap {
-                    manifest.db_rows.push(DbRows {
-                        db: op.db_path.display().to_string(),
-                        table,
-                        rows,
-                    });
-                }
-            }
+            self.run_db_snapshot_and_delete(op, &entry, &mut manifest, &mut snapshot_bytes)?;
         }
 
-        // 2. Move files into the trash
+        // 2. Move files into the trash. Record the intended move first; if the move
+        //    fails, roll the manifest entry back. A crash can only leave an extra
+        //    manifest row whose `stored` path is missing (restore skips it safely).
         let mut freed = 0u64;
         for (i, m) in plan.file_moves.iter().enumerate() {
+            let Some(name) = m.path.file_name() else {
+                manifest
+                    .skipped
+                    .push(format!("无文件名,跳过: {}", m.path.display()));
+                continue;
+            };
             if !m.path.exists() {
                 manifest
                     .skipped
@@ -217,44 +239,50 @@ impl Trash {
             }
             let size = size_of_path(&m.path);
             let is_dir = m.path.is_dir();
-            // Store as files/<i>_<original name> to avoid name clashes
-            let dst_dir = files_dir.join(format!("{}", i));
-            match move_into(&m.path, &dst_dir) {
-                Ok(stored) => {
-                    freed += size;
-                    manifest.files.push(FileEntry {
-                        original: m.path.display().to_string(),
-                        stored: format!(
-                            "{}/{}",
-                            i,
-                            stored.file_name().unwrap_or_default().to_string_lossy()
-                        ),
-                        is_dir,
-                        size,
-                    });
-                }
+            let stored = format!("{}/{}", i, name.to_string_lossy());
+            manifest.files.push(FileEntry {
+                original: m.path.display().to_string(),
+                stored: stored.clone(),
+                is_dir,
+                size,
+            });
+            write_manifest(&entry, &manifest)?;
+            match move_into(&m.path, &files_dir.join(i.to_string())) {
+                Ok(_) => freed += size,
                 Err(e) => {
+                    manifest.files.retain(|f| f.stored != stored);
                     manifest
                         .skipped
                         .push(format!("移动失败,跳过: {} ({})", m.path.display(), e));
+                    write_manifest(&entry, &manifest)?;
                 }
             }
         }
 
-        // 3. Index filtering (removed lines/entries are written to the entry first, then merged into the manifest)
+        // 3. Index filters: record what is about to be removed before rewriting the file.
         for f in &plan.jsonl_filters {
-            filter_jsonl_file(f, Some(&entry))?;
+            if let Some(scanned) = scan_jsonl_filter(f)? {
+                manifest.jsonl_removed.push(JsonlRemoved {
+                    path: f.path.display().to_string(),
+                    lines: scanned.removed,
+                });
+                write_manifest(&entry, &manifest)?;
+                write_lines_atomic(&f.path, &scanned.kept)?;
+            }
         }
         for f in &plan.json_entry_filters {
-            filter_json_entries(f, Some(&entry))?;
+            if let Some(scanned) = scan_json_entries_filter(f)? {
+                manifest.json_entries_removed.push(JsonEntriesRemoved {
+                    path: f.path.display().to_string(),
+                    entries: scanned.removed,
+                });
+                write_manifest(&entry, &manifest)?;
+                fs::write(&f.path, serde_json::to_vec_pretty(&scanned.value)?)?;
+            }
         }
-        collect_side_records(&entry, &mut manifest)?;
 
-        // 4. Write manifest (side-record files are cleaned up only after the manifest is persisted)
-        fs::create_dir_all(&entry)?;
-        let manifest_path = entry.join("manifest.json");
-        fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
-        cleanup_side_records(&entry);
+        manifest.completed_at = Some(Utc::now().to_rfc3339());
+        write_manifest(&entry, &manifest)?;
 
         Ok(ExecReport {
             mode: ExecMode::Trash,
@@ -288,56 +316,70 @@ impl Trash {
         Ok(())
     }
 
-    /// In one transaction: snapshot (rows in restore order) then delete. Returns a list of (table, rows).
+    /// In one transaction: snapshot (rows in restore order), persist them, then delete.
+    /// `total_bytes` is shared across all DBs so the cap is global, not per-DB.
     fn run_db_snapshot_and_delete(
         &self,
         op: &crate::traits::DbOp,
-    ) -> Result<Vec<(String, Vec<serde_json::Value>)>> {
+        entry: &Path,
+        manifest: &mut Manifest,
+        total_bytes: &mut u64,
+    ) -> Result<()> {
         let db = &op.db_path;
         if !db.exists() {
-            return Ok(vec![]);
+            return Ok(());
         }
         let conn = dbutil::open_write(db)?;
         conn.execute_batch("BEGIN IMMEDIATE")
             .map_err(|_| dbutil::bail_locked(db))?;
-        let result = (|| -> Result<Vec<(String, Vec<serde_json::Value>)>> {
-            let mut out = Vec::new();
-            let mut total_bytes = 0usize;
+        let result = (|| -> Result<()> {
             for q in &op.snapshots {
                 if !dbutil::table_exists(&conn, &q.table) {
                     continue;
                 }
                 // Streamed read with early abort: an over-cap table is never fully loaded into memory
-                let remaining = self.snapshot_cap.saturating_sub(total_bytes as u64) as usize;
+                let remaining = self.snapshot_cap.saturating_sub(*total_bytes) as usize;
                 let (rows, bytes) = dbutil::select_rows_json_capped(
                     &conn,
                     &q.sql,
                     remaining,
                     &format!("{} 的 {} 表", db.display(), q.table),
                 )?;
-                total_bytes += bytes;
-                out.push((q.table.clone(), rows));
+                *total_bytes += bytes as u64;
+                manifest.db_rows.push(DbRows {
+                    db: db.display().to_string(),
+                    table: q.table.clone(),
+                    rows,
+                });
             }
+            // Persist before COMMIT: if the process dies right after the delete,
+            // the rows can still be restored.
+            write_manifest(entry, manifest)?;
             for sql in &op.deletes {
                 conn.execute(sql, [])?;
             }
-            Ok(out)
+            Ok(())
         })();
         match result {
-            Ok(v) => {
-                conn.execute_batch("COMMIT")?;
-                Ok(v)
-            }
+            Ok(()) => conn.execute_batch("COMMIT")?,
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");
-                Err(e)
+                return Err(e);
             }
         }
+        Ok(())
     }
 
-    /// Entry directory (entry_id looks like `<agent>/<timestamp>_<id>`)
-    pub fn entry_path(&self, entry_id: &str) -> PathBuf {
-        self.base.join(entry_id.trim_end_matches('/'))
+    /// Entry directory (entry_id looks like `<agent>/<timestamp>_<id>`).
+    /// Rejects separators beyond the single agent/entry split and any `.`/`..` component.
+    pub fn entry_path(&self, entry_id: &str) -> Result<PathBuf> {
+        let trimmed = entry_id.trim_end_matches('/');
+        let parts: Vec<&str> = trimmed.split('/').collect();
+        let safe = |s: &str| !s.is_empty() && s != "." && s != ".." && !s.contains(['\\', '\0']);
+        if parts.len() != 2 || !parts.iter().all(|p| safe(p)) {
+            bail!("非法回收站条目 id: {entry_id}");
+        }
+        Ok(self.base.join(parts[0]).join(parts[1]))
     }
 
     /// Trash root directory.
@@ -347,7 +389,7 @@ impl Trash {
 
     /// Permanently delete a single entry; returns bytes freed.
     pub fn purge(&self, entry_id: &str) -> Result<u64> {
-        let dir = self.entry_path(entry_id);
+        let dir = self.entry_path(entry_id)?;
         if !dir.exists() {
             bail!("回收站条目不存在: {}", entry_id);
         }
@@ -421,50 +463,71 @@ impl Trash {
     }
 
     /// Restore a single trash entry.
+    /// Idempotent: repeated restores skip DB rows and index entries already returned,
+    /// and only fill in files whose original path is still missing.
     pub fn restore(&self, entry_id: &str) -> Result<Vec<String>> {
         let mut notes = Vec::new();
-        let entry_dir = self.base.join(entry_id);
+        let entry_dir = self.entry_path(entry_id)?;
         if !entry_dir.exists() {
             bail!("回收站条目不存在: {}", entry_id);
         }
         let manifest_path = entry_dir.join("manifest.json");
         let raw = fs::read_to_string(&manifest_path).context("读取 manifest")?;
-        let m: Manifest = serde_json::from_str(&raw).context("解析 manifest")?;
+        let mut m: Manifest = serde_json::from_str(&raw).context("解析 manifest")?;
+        let already = m.restored_at.is_some();
+        if already {
+            notes.push("条目此前已恢复:跳过数据库/索引回插,仅补回缺失文件".into());
+        }
 
-        // 1. Reinsert SQLite rows (manifest order = insert order, parent tables first)
-        for dbrows in &m.db_rows {
-            let db = PathBuf::from(&dbrows.db);
-            if !db.exists() {
-                notes.push(format!("跳过(库不存在): {}", db.display()));
-                continue;
-            }
-            let conn = dbutil::open_write(&db)?;
-            conn.execute_batch("BEGIN IMMEDIATE")
-                .map_err(|_| dbutil::bail_locked(&db))?;
-            let r = dbutil::insert_rows(&conn, &dbrows.table, &dbrows.rows);
-            match r {
-                Ok((ins, ig)) => {
-                    conn.execute_batch("COMMIT")?;
-                    notes.push(format!(
-                        "回插 {} 表 {}: 插入 {} 忽略 {}",
-                        db.display(),
-                        dbrows.table,
-                        ins,
-                        ig
-                    ));
+        // 1. Reinsert SQLite rows (manifest order = insert order, parent tables first).
+        if !already {
+            for dbrows in &m.db_rows {
+                let db = PathBuf::from(&dbrows.db);
+                if !safe_manifest_path(&db) {
+                    notes.push(format!("跳过(非法路径): {}", dbrows.db));
+                    continue;
                 }
-                Err(e) => {
-                    let _ = conn.execute_batch("ROLLBACK");
-                    return Err(e);
+                if !db.exists() {
+                    notes.push(format!("跳过(库不存在): {}", db.display()));
+                    continue;
+                }
+                let conn = dbutil::open_write(&db)?;
+                conn.execute_batch("BEGIN IMMEDIATE")
+                    .map_err(|_| dbutil::bail_locked(&db))?;
+                let r = dbutil::insert_rows(&conn, &dbrows.table, &dbrows.rows);
+                match r {
+                    Ok((ins, ig)) => {
+                        conn.execute_batch("COMMIT")?;
+                        notes.push(format!(
+                            "回插 {} 表 {}: 插入 {} 忽略 {}",
+                            db.display(),
+                            dbrows.table,
+                            ins,
+                            ig
+                        ));
+                    }
+                    Err(e) => {
+                        let _ = conn.execute_batch("ROLLBACK");
+                        return Err(e);
+                    }
                 }
             }
         }
 
-        // 2. Put files back
+        // 2. Put files back (always: a previous partial restore may have missed some).
         let files_dir = entry_dir.join("files");
         for f in &m.files {
-            let stored = files_dir.join(&f.stored);
+            let stored_rel = Path::new(&f.stored);
+            if stored_rel.is_absolute() || has_parent_dir(stored_rel) {
+                notes.push(format!("跳过(非法存储路径): {}", f.stored));
+                continue;
+            }
+            let stored = files_dir.join(stored_rel);
             let original = PathBuf::from(&f.original);
+            if !safe_manifest_path(&original) {
+                notes.push(format!("跳过(非法原路径): {}", f.original));
+                continue;
+            }
             if !stored.exists() {
                 notes.push(format!("跳过(回收站文件缺失): {}", f.stored));
                 continue;
@@ -473,55 +536,83 @@ impl Trash {
                 notes.push(format!("跳过(原位置已存在): {}", f.original));
                 continue;
             }
-            if let Some(parent) = original.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            match move_into(&stored, original.parent().unwrap()) {
+            let Some(parent) = original.parent() else {
+                notes.push(format!("跳过(无父目录): {}", f.original));
+                continue;
+            };
+            fs::create_dir_all(parent)?;
+            match move_into(&stored, parent) {
                 Ok(_) => notes.push(format!("已还原: {}", f.original)),
                 Err(e) => notes.push(format!("还原失败 {}: {}", f.original, e)),
             }
         }
 
-        // 3. Reinsert jsonl lines
-        for jr in &m.jsonl_removed {
-            let path = PathBuf::from(&jr.path);
-            if !path.exists() {
-                notes.push(format!("跳过(文件不存在): {}", jr.path));
-                continue;
+        // 3. Reinsert jsonl lines / json entries (skipped on a repeat restore).
+        if !already {
+            for jr in &m.jsonl_removed {
+                let path = PathBuf::from(&jr.path);
+                if !safe_manifest_path(&path) {
+                    notes.push(format!("跳过(非法路径): {}", jr.path));
+                    continue;
+                }
+                if !path.exists() {
+                    notes.push(format!("跳过(文件不存在): {}", jr.path));
+                    continue;
+                }
+                let content = fs::read_to_string(&path)?;
+                let mut lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
+                let mut inserted = 0usize;
+                for (idx, line) in &jr.lines {
+                    let at = (*idx).min(lines.len());
+                    // A previous partial restore may already have put this line back.
+                    if lines.get(at).map(|l| l == line).unwrap_or(false) {
+                        continue;
+                    }
+                    lines.insert(at, line.clone());
+                    inserted += 1;
+                }
+                if inserted > 0 {
+                    fs::write(&path, lines.join("\n") + "\n")?;
+                }
+                notes.push(format!("回插 {}: {} 行", jr.path, inserted));
             }
-            let content = fs::read_to_string(&path)?;
-            let mut lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
-            for (idx, line) in &jr.lines {
-                let at = (*idx).min(lines.len());
-                lines.insert(at, line.clone());
-            }
-            fs::write(&path, lines.join("\n") + "\n")?;
-            notes.push(format!("回插 {}: {} 行", jr.path, jr.lines.len()));
-        }
-
-        // 4. Reinsert json entries
-        for je in &m.json_entries_removed {
-            let path = PathBuf::from(&je.path);
-            if !path.exists() {
-                notes.push(format!("跳过(文件不存在): {}", je.path));
-                continue;
-            }
-            let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
-            if let Some(obj) = v.as_object_mut() {
-                let entries = obj
-                    .entry("entries")
-                    .or_insert_with(|| serde_json::Value::Array(vec![]));
-                if let Some(arr) = entries.as_array_mut() {
-                    for e in &je.entries {
-                        arr.push(e.clone());
+            for je in &m.json_entries_removed {
+                let path = PathBuf::from(&je.path);
+                if !safe_manifest_path(&path) {
+                    notes.push(format!("跳过(非法路径): {}", je.path));
+                    continue;
+                }
+                if !path.exists() {
+                    notes.push(format!("跳过(文件不存在): {}", je.path));
+                    continue;
+                }
+                let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+                let mut added = 0usize;
+                if let Some(obj) = v.as_object_mut() {
+                    let entries = obj
+                        .entry("entries")
+                        .or_insert_with(|| serde_json::Value::Array(vec![]));
+                    if let Some(arr) = entries.as_array_mut() {
+                        for e in &je.entries {
+                            if !arr.contains(e) {
+                                arr.push(e.clone());
+                                added += 1;
+                            }
+                        }
                     }
                 }
+                if added > 0 {
+                    fs::write(&path, serde_json::to_vec_pretty(&v)?)?;
+                }
+                notes.push(format!("回插条目 {}: {} 条", je.path, added));
             }
-            fs::write(&path, serde_json::to_vec_pretty(&v)?)?;
-            notes.push(format!("回插条目 {}: {} 条", je.path, je.entries.len()));
         }
 
-        notes.push(format!("条目保留在回收站(可重复 restore): {}", entry_id));
+        if m.restored_at.is_none() {
+            m.restored_at = Some(Utc::now().to_rfc3339());
+        }
+        write_manifest(&entry_dir, &m)?;
+        notes.push(format!("条目保留在回收站(可 purge): {}", entry_id));
         Ok(notes)
     }
 }
@@ -534,12 +625,29 @@ pub fn size_of_path(p: &Path) -> u64 {
     }
 }
 
-/// Filter lines of a jsonl file by keys.
-/// When record_dir is Some, write the removed lines to record_dir/records-jsonl.jsonl (JSONL records with line numbers).
-/// Returns the number of removed lines.
-fn filter_jsonl_file(f: &JsonlFilter, record_dir: Option<&Path>) -> Result<usize> {
+/// Rewrite the manifest atomically (tmp + rename), so a crash never leaves invalid JSON.
+fn write_manifest(entry: &Path, manifest: &Manifest) -> Result<()> {
+    fs::create_dir_all(entry)?;
+    let tmp = entry.join("manifest.json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(manifest)?)?;
+    fs::rename(&tmp, entry.join("manifest.json"))?;
+    Ok(())
+}
+
+fn has_parent_dir(p: &Path) -> bool {
+    p.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+/// Manifest paths are user-editable data. Reject traversal; absolute paths are
+/// legitimate (the session stores record real home paths).
+fn safe_manifest_path(p: &Path) -> bool {
+    !p.as_os_str().is_empty() && !has_parent_dir(p)
+}
+
+/// Read a jsonl file and split it into kept/removed lines. None = missing file or no match.
+fn scan_jsonl_filter(f: &JsonlFilter) -> Result<Option<JsonlScanned>> {
     if !f.path.exists() {
-        return Ok(0);
+        return Ok(None);
     }
     let content = fs::read_to_string(&f.path)?;
     let mut kept: Vec<String> = Vec::new();
@@ -552,43 +660,30 @@ fn filter_jsonl_file(f: &JsonlFilter, record_dir: Option<&Path>) -> Result<usize
         }
     }
     if removed.is_empty() {
-        return Ok(0);
+        return Ok(None);
     }
-    // Write back atomically
-    let tmp = f.path.with_extension("tmp-rewrite");
-    fs::write(
-        &tmp,
-        kept.join("\n") + if kept.is_empty() { "" } else { "\n" },
-    )?;
-    fs::rename(&tmp, &f.path)?;
-    if let Some(dir) = record_dir {
-        let rec: Vec<serde_json::Value> = removed
-            .iter()
-            .map(|(i, l)| serde_json::json!({"line": i, "content": l}))
-            .collect();
-        let path_str = f.path.display().to_string();
-        let record = serde_json::json!({ "path": path_str, "lines": rec });
-        // Append to records-jsonl.jsonl
-        use std::io::Write;
-        if let Ok(mut file) = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("records-jsonl.jsonl"))
-        {
-            writeln!(file, "{}", record)?;
-        }
-    }
-    Ok(removed.len())
+    Ok(Some(JsonlScanned { kept, removed }))
 }
 
-/// Filter the entries[] array of sessions-index.json.
-fn filter_json_entries(f: &JsonEntriesFilter, record_dir: Option<&Path>) -> Result<usize> {
+fn write_lines_atomic(path: &Path, kept: &[String]) -> Result<()> {
+    let tmp = path.with_extension("tmp-rewrite");
+    let mut content = kept.join("\n");
+    if !kept.is_empty() {
+        content.push('\n');
+    }
+    fs::write(&tmp, content)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Read `entries[]` and drop the matching session ids. None = missing/corrupt file or no match.
+fn scan_json_entries_filter(f: &JsonEntriesFilter) -> Result<Option<JsonEntriesScanned>> {
     if !f.path.exists() {
-        return Ok(0);
+        return Ok(None);
     }
     let mut v: serde_json::Value = match serde_json::from_str(&fs::read_to_string(&f.path)?) {
         Ok(v) => v,
-        Err(_) => return Ok(0), // corrupted cache file, leave it untouched
+        Err(_) => return Ok(None), // corrupted cache file, leave it untouched
     };
     let mut removed = Vec::new();
     if let Some(obj) = v.as_object_mut() {
@@ -606,78 +701,27 @@ fn filter_json_entries(f: &JsonEntriesFilter, record_dir: Option<&Path>) -> Resu
         }
     }
     if removed.is_empty() {
-        return Ok(0);
+        return Ok(None);
     }
-    fs::write(&f.path, serde_json::to_vec_pretty(&v)?)?;
-    if let Some(dir) = record_dir {
-        use std::io::Write;
-        let path_str = f.path.display().to_string();
-        let record = serde_json::json!({ "path": path_str, "entries": removed });
-        if let Ok(mut file) = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("records-json-entries.jsonl"))
-        {
-            writeln!(file, "{}", record)?;
-        }
-    }
-    Ok(removed.len())
+    Ok(Some(JsonEntriesScanned { value: v, removed }))
 }
 
-/// Read side-record files from the trash entry directory and merge them into the manifest.
-fn collect_side_records(entry: &Path, manifest: &mut Manifest) -> Result<()> {
-    // jsonl lines
-    let p = entry.join("records-jsonl.jsonl");
-    if p.exists() {
-        for line in fs::read_to_string(&p)?.lines() {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                let path = v
-                    .get("path")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let mut lines = Vec::new();
-                if let Some(arr) = v.get("lines").and_then(|l| l.as_array()) {
-                    for it in arr {
-                        let idx = it.get("line").and_then(|n| n.as_u64()).unwrap_or(0) as usize;
-                        let content = it
-                            .get("content")
-                            .and_then(|c| c.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        lines.push((idx, content));
-                    }
-                }
-                manifest.jsonl_removed.push(JsonlRemoved { path, lines });
-            }
+fn apply_jsonl_filter(f: &JsonlFilter) -> Result<usize> {
+    match scan_jsonl_filter(f)? {
+        Some(scanned) => {
+            write_lines_atomic(&f.path, &scanned.kept)?;
+            Ok(scanned.removed.len())
         }
+        None => Ok(0),
     }
-    // json entries
-    let p = entry.join("records-json-entries.jsonl");
-    if p.exists() {
-        for line in fs::read_to_string(&p)?.lines() {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                let path = v
-                    .get("path")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let entries = v
-                    .get("entries")
-                    .and_then(|e| e.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                manifest
-                    .json_entries_removed
-                    .push(JsonEntriesRemoved { path, entries });
-            }
-        }
-    }
-    Ok(())
 }
 
-/// Clean up side-record files after the manifest is persisted.
-fn cleanup_side_records(entry: &Path) {
-    let _ = fs::remove_file(entry.join("records-jsonl.jsonl"));
-    let _ = fs::remove_file(entry.join("records-json-entries.jsonl"));
+fn apply_json_entries_filter(f: &JsonEntriesFilter) -> Result<usize> {
+    match scan_json_entries_filter(f)? {
+        Some(scanned) => {
+            fs::write(&f.path, serde_json::to_vec_pretty(&scanned.value)?)?;
+            Ok(scanned.removed.len())
+        }
+        None => Ok(0),
+    }
 }

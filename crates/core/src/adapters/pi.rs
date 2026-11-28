@@ -90,8 +90,7 @@ impl AgentAdapter for PiAdapter {
             session: session.clone(),
             ..Default::default()
         };
-        if let Some(p) = session.source.get("path").and_then(|v| v.as_str()) {
-            let path = PathBuf::from(p);
+        if let Some(path) = session.source_path("path") {
             if path.exists() {
                 plan.file_moves.push(FileMove { path });
             }
@@ -99,14 +98,14 @@ impl AgentAdapter for PiAdapter {
         Ok(plan)
     }
 
+    fn process_names(&self) -> Vec<String> {
+        vec!["pi".into()]
+    }
+
     fn export_markdown(&self, session: &Session) -> Result<String> {
-        let path = PathBuf::from(
-            session
-                .source
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default(),
-        );
+        let path = session
+            .source_path("path")
+            .ok_or_else(|| anyhow::anyhow!("会话缺少文件路径信息,无法导出"))?;
         let content = std::fs::read_to_string(&path)?;
         let mut out = String::from("# 会话导出(pi)\n\n```json\n");
         // Small data volume; export verbatim

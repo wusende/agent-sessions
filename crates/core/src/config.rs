@@ -16,7 +16,13 @@ impl Config {
     pub fn load() -> Self {
         let path = config_path();
         match std::fs::read_to_string(&path) {
-            Ok(s) => toml::from_str(&s).unwrap_or_default(),
+            Ok(s) => match toml::from_str(&s) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    eprintln!("[warn] 配置解析失败,使用默认值 ({}) : {e}", path.display());
+                    Config::default()
+                }
+            },
             Err(_) => Config::default(),
         }
     }
@@ -29,7 +35,9 @@ impl Config {
     }
 
     pub fn snapshot_cap_bytes(&self) -> u64 {
-        self.snapshot_cap_mb.unwrap_or(200) * 1024 * 1024
+        self.snapshot_cap_mb
+            .unwrap_or(200)
+            .saturating_mul(1024 * 1024)
     }
 
     pub fn trash_base(&self) -> PathBuf {
@@ -94,6 +102,18 @@ pub fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> Result<()> 
             .strip_prefix(src)
             .context("strip_prefix 失败")?;
         let target = dst.join(rel);
+        if entry.path_is_symlink() {
+            // WalkDir does not follow links; recreate them instead of silently dropping them.
+            #[cfg(unix)]
+            {
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let link = std::fs::read_link(entry.path())?;
+                std::os::unix::fs::symlink(link, &target)?;
+            }
+            continue;
+        }
         if entry.file_type().is_dir() {
             std::fs::create_dir_all(&target)?;
         } else if entry.file_type().is_file() {
@@ -101,6 +121,15 @@ pub fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> Result<()> 
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::copy(entry.path(), &target)?;
+            if let Ok(meta) = entry.metadata() {
+                // Preserve mtime before permissions (a read-only file cannot be opened for writing).
+                if let Ok(mtime) = meta.modified() {
+                    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&target) {
+                        let _ = f.set_modified(mtime);
+                    }
+                }
+                let _ = std::fs::set_permissions(&target, meta.permissions());
+            }
         }
     }
     Ok(())

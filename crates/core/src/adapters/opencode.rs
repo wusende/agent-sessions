@@ -127,18 +127,17 @@ impl AgentAdapter for OpencodeAdapter {
             ..Default::default()
         };
         let conn = dbutil::open_read_only(&self.db)?;
-        let id = super::sqlsafe(&session.id);
         // All descendants (incl. grandchildren), with a depth cap for cycle safety
-        let all_ids: Vec<String> = dbutil::descendant_ids(&conn, "session", &id, 8)?;
+        let all_ids: Vec<String> = dbutil::descendant_ids(&conn, "session", &session.id, 8)?;
         let child_count = all_ids.len().saturating_sub(1);
-        let all_sqlsafe: Vec<String> = all_ids.iter().map(|i| super::sqlsafe(i)).collect();
-        let in_list = all_sqlsafe.join("','");
+        let all_literals: Vec<String> = all_ids.iter().map(|i| super::sql_literal(i)).collect();
+        let in_list = all_literals.join(",");
 
         let mut snapshots = Vec::new();
-        for sid in &all_sqlsafe {
+        for sid in &all_literals {
             snapshots.push(SnapshotQuery {
                 table: "session".into(),
-                sql: format!("SELECT * FROM session WHERE id='{sid}'"),
+                sql: format!("SELECT * FROM session WHERE id={sid}"),
             });
         }
         let mut deletes = Vec::new();
@@ -146,14 +145,14 @@ impl AgentAdapter for OpencodeAdapter {
             if dbutil::table_exists(&conn, t) && dbutil::has_column(&conn, t, "session_id") {
                 snapshots.push(SnapshotQuery {
                     table: t.to_string(),
-                    sql: format!("SELECT * FROM \"{t}\" WHERE session_id IN ('{in_list}')"),
+                    sql: format!("SELECT * FROM \"{t}\" WHERE session_id IN ({in_list})"),
                 });
                 deletes.push(format!(
-                    "DELETE FROM \"{t}\" WHERE session_id IN ('{in_list}')"
+                    "DELETE FROM \"{t}\" WHERE session_id IN ({in_list})"
                 ));
             }
         }
-        deletes.push(format!("DELETE FROM session WHERE id IN ('{in_list}')"));
+        deletes.push(format!("DELETE FROM session WHERE id IN ({in_list})"));
         plan.db_ops.push(DbOp {
             db_path: self.db.clone(),
             snapshots,
@@ -175,10 +174,10 @@ impl AgentAdapter for OpencodeAdapter {
 
     fn export_markdown(&self, session: &Session) -> Result<String> {
         let conn = dbutil::open_read_only(&self.db)?;
-        let id = super::sqlsafe(&session.id);
+        let id = super::sql_literal(&session.id);
         let mut out = String::from("# 会话导出(opencode)\n\n");
         let sql = format!(
-            "SELECT data, time_created FROM message WHERE session_id='{id}' ORDER BY time_created"
+            "SELECT data, time_created FROM message WHERE session_id={id} ORDER BY time_created"
         );
         let rows = dbutil::select_rows_json(&conn, &sql)?;
         let mut count = 0;

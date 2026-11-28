@@ -118,8 +118,7 @@ impl AgentAdapter for CommandCodeAdapter {
             ..Default::default()
         };
         for key in ["jsonl", "meta", "checkpoints", "file_history"] {
-            if let Some(p) = session.source.get(key).and_then(|v| v.as_str()) {
-                let path = PathBuf::from(p);
+            if let Some(path) = session.source_path(key) {
                 if path.exists() {
                     plan.file_moves.push(FileMove { path });
                 }
@@ -138,14 +137,14 @@ impl AgentAdapter for CommandCodeAdapter {
         Ok(plan)
     }
 
+    fn process_names(&self) -> Vec<String> {
+        vec!["commandcode".into(), "command-code".into()]
+    }
+
     fn export_markdown(&self, session: &Session) -> Result<String> {
-        let jsonl = PathBuf::from(
-            session
-                .source
-                .get("jsonl")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default(),
-        );
+        let jsonl = session
+            .source_path("jsonl")
+            .ok_or_else(|| anyhow::anyhow!("会话缺少 jsonl 路径信息,无法导出"))?;
         export_cc_like(&jsonl, "Command Code")
     }
 }

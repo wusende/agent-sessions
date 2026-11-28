@@ -22,9 +22,13 @@ impl ZcodeAdapter {
         self.root.join("db").join("db.sqlite")
     }
 
-    /// Session-keyed directories/files
+    /// Session-keyed directories/files. Unsafe ids (path separators / traversal)
+    /// are ignored so a crafted DB row can never point the delete plan outside the data root.
     fn session_paths(&self, id: &str) -> Vec<PathBuf> {
         let mut v = Vec::new();
+        if !super::safe_path_component(id) {
+            return v;
+        }
         let d = self.root.join("agents").join(id);
         if d.is_dir() {
             v.push(d);
@@ -187,20 +191,19 @@ impl AgentAdapter for ZcodeAdapter {
             bail!("db.sqlite 不存在");
         }
         let conn = dbutil::open_read_only(&db)?;
-        let id = super::sqlsafe(&session.id);
 
         // All descendants (incl. grand-child sub-agents), depth-capped to guard against cycles
-        let all_ids: Vec<String> = dbutil::descendant_ids(&conn, "session", &id, 8)?;
+        let all_ids: Vec<String> = dbutil::descendant_ids(&conn, "session", &session.id, 8)?;
         let child_count = all_ids.len().saturating_sub(1);
-        let all_sqlsafe: Vec<String> = all_ids.iter().map(|i| super::sqlsafe(i)).collect();
-        let in_list = all_sqlsafe.join("','");
+        let all_literals: Vec<String> = all_ids.iter().map(|i| super::sql_literal(i)).collect();
+        let in_list = all_literals.join(",");
 
         // Snapshots (restore order): session rows (parent → child) → content tables
         let mut snapshots = Vec::new();
-        for sid in &all_sqlsafe {
+        for sid in &all_literals {
             snapshots.push(SnapshotQuery {
                 table: "session".into(),
-                sql: format!("SELECT * FROM session WHERE id='{sid}'"),
+                sql: format!("SELECT * FROM session WHERE id={sid}"),
             });
         }
         let content_tables = [
@@ -220,14 +223,14 @@ impl AgentAdapter for ZcodeAdapter {
             if dbutil::table_exists(&conn, t) && dbutil::has_column(&conn, t, "session_id") {
                 snapshots.push(SnapshotQuery {
                     table: t.to_string(),
-                    sql: format!("SELECT * FROM \"{t}\" WHERE session_id IN ('{in_list}')"),
+                    sql: format!("SELECT * FROM \"{t}\" WHERE session_id IN ({in_list})"),
                 });
                 deletes.push(format!(
-                    "DELETE FROM \"{t}\" WHERE session_id IN ('{in_list}')"
+                    "DELETE FROM \"{t}\" WHERE session_id IN ({in_list})"
                 ));
             }
         }
-        deletes.push(format!("DELETE FROM session WHERE id IN ('{in_list}')"));
+        deletes.push(format!("DELETE FROM session WHERE id IN ({in_list})"));
         plan.db_ops.push(DbOp {
             db_path: db.clone(),
             snapshots,
@@ -256,11 +259,11 @@ impl AgentAdapter for ZcodeAdapter {
     fn export_markdown(&self, session: &Session) -> Result<String> {
         let db = self.db_path();
         let conn = dbutil::open_read_only(&db)?;
-        let id = super::sqlsafe(&session.id);
+        let id = super::sql_literal(&session.id);
         let mut out = String::from("# 会话导出(ZCode)\n\n");
         // message rows + part text
         let sql = format!(
-            "SELECT data, time_created FROM message WHERE session_id='{id}' ORDER BY time_created"
+            "SELECT data, time_created FROM message WHERE session_id={id} ORDER BY time_created"
         );
         let rows = dbutil::select_rows_json(&conn, &sql)?;
         let mut count = 0;
@@ -300,8 +303,7 @@ impl AgentAdapter for ZcodeAdapter {
         }
         if count == 0 {
             // Fallback: try the part table
-            let sql =
-                format!("SELECT data FROM part WHERE session_id='{id}' ORDER BY time_created");
+            let sql = format!("SELECT data FROM part WHERE session_id={id} ORDER BY time_created");
             if let Ok(rows) = dbutil::select_rows_json(&conn, &sql) {
                 for r in rows {
                     let data = r.get("data").cloned().unwrap_or(Value::Null);

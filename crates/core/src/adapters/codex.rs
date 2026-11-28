@@ -287,7 +287,7 @@ impl AgentAdapter for CodexAdapter {
             session: session.clone(),
             ..Default::default()
         };
-        let tid = super::sqlsafe(&session.id);
+        let tid = super::sql_literal(&session.id);
 
         // 1. state_5.sqlite: the threads row (cascades to attachments/stage1_outputs)
         //    build snapshots/deletes only for tables that actually exist (schema-drift safe)
@@ -297,18 +297,17 @@ impl AgentAdapter for CodexAdapter {
                 if dbutil::table_exists(&conn, "threads") {
                     let mut snapshots = vec![SnapshotQuery {
                         table: "threads".into(),
-                        sql: format!("SELECT * FROM threads WHERE id='{tid}'"),
+                        sql: format!("SELECT * FROM threads WHERE id={tid}"),
                     }];
-                    let mut deletes = vec![format!("DELETE FROM threads WHERE id='{tid}'")];
+                    let mut deletes = vec![format!("DELETE FROM threads WHERE id={tid}")];
                     // Child tables: snapshot + delete when present (re-inserted after threads)
                     for t in ["thread_attachments", "stage1_outputs"] {
                         if dbutil::table_exists(&conn, t) {
                             snapshots.push(SnapshotQuery {
                                 table: t.to_string(),
-                                sql: format!("SELECT * FROM \"{t}\" WHERE thread_id='{tid}'"),
+                                sql: format!("SELECT * FROM \"{t}\" WHERE thread_id={tid}"),
                             });
-                            deletes
-                                .insert(0, format!("DELETE FROM \"{t}\" WHERE thread_id='{tid}'"));
+                            deletes.insert(0, format!("DELETE FROM \"{t}\" WHERE thread_id={tid}"));
                         }
                     }
                     plan.db_ops.push(DbOp {
@@ -337,9 +336,9 @@ impl AgentAdapter for CodexAdapter {
                     if dbutil::table_exists(&conn, t) {
                         snapshots.push(SnapshotQuery {
                             table: t.to_string(),
-                            sql: format!("SELECT * FROM \"{t}\" WHERE thread_id='{tid}'"),
+                            sql: format!("SELECT * FROM \"{t}\" WHERE thread_id={tid}"),
                         });
-                        deletes.push(format!("DELETE FROM \"{t}\" WHERE thread_id='{tid}'"));
+                        deletes.push(format!("DELETE FROM \"{t}\" WHERE thread_id={tid}"));
                     }
                 }
                 if !snapshots.is_empty() {
@@ -358,15 +357,13 @@ impl AgentAdapter for CodexAdapter {
             plan.db_ops.push(DbOp {
                 db_path: logs,
                 snapshots: vec![],
-                deletes: vec![format!("DELETE FROM logs WHERE thread_id='{tid}'")],
+                deletes: vec![format!("DELETE FROM logs WHERE thread_id={tid}")],
                 note: Some("诊断日志表,不留快照;如需释放空间可手动 VACUUM".into()),
             });
         }
         // 4. rollout file
-        if let Some(p) = session.source.get("path").and_then(|v| v.as_str()) {
-            plan.file_moves.push(FileMove {
-                path: PathBuf::from(p),
-            });
+        if let Some(path) = session.source_path("path") {
+            plan.file_moves.push(FileMove { path });
         }
         // 5. input history / session index
         let hist = self.root.join("history.jsonl");
@@ -394,23 +391,18 @@ impl AgentAdapter for CodexAdapter {
     }
 
     fn export_markdown(&self, session: &Session) -> Result<String> {
-        let path = PathBuf::from(
-            session
-                .source
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default(),
-        );
-        let (head, tail) = dbutil::head_tail(&path, 512 * 1024, 512 * 1024)?;
+        let path = session
+            .source_path("path")
+            .ok_or_else(|| anyhow::anyhow!("会话缺少 rollout 路径信息,无法导出"))?;
+        // One non-overlapping window: chaining head+tail duplicated every message
+        // for rollouts smaller than head+tail.
+        let text = dbutil::read_window(&path, 512 * 1024, 512 * 1024)?;
         let mut out = String::from("# 会话导出(Codex)\n\n");
         let mut total = 0usize;
         // In newer rollouts, response_item already contains all user messages;
         // event_msg user_message is a redundant copy, only needed by old versions without response_item user
         let mut saw_ri_user = false;
-        for obj in dbutil::parse_jsonl_lines(&head)
-            .into_iter()
-            .chain(dbutil::parse_jsonl_lines(&tail))
-        {
+        for obj in dbutil::parse_jsonl_lines(&text) {
             let ty = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if ty == "session_meta" {
                 continue;

@@ -21,7 +21,7 @@ enum Cmd {
     /// Detect each agent's session storage and disk usage
     Agents {
         /// Output format: grid (default, single-line rounded grid) / md (markdown source) / text
-        #[arg(long, default_value = "grid")]
+        #[arg(long, default_value = "grid", value_parser = ["grid", "md", "text"])]
         format: String,
     },
     /// List sessions
@@ -48,13 +48,13 @@ enum Cmd {
         #[arg(short = 'v', long)]
         verbose: bool,
         /// Footer aggregation dimension: agent (default) / project (auto-switches when --agent is given)
-        #[arg(long)]
+        #[arg(long, value_parser = ["agent", "project"])]
         by: Option<String>,
         /// Sort: date (default) / size / agent
-        #[arg(long, default_value = "date")]
+        #[arg(long, default_value = "date", value_parser = ["date", "size", "agent"])]
         sort: String,
         /// Output format: grid (default, single-line rounded grid) / md (markdown source) / text
-        #[arg(long, default_value = "grid")]
+        #[arg(long, default_value = "grid", value_parser = ["grid", "md", "text"])]
         format: String,
         /// JSON output (takes precedence over format)
         #[arg(long)]
@@ -93,10 +93,10 @@ enum Cmd {
         #[arg(long)]
         search: Option<String>,
         /// Aggregation dimension: agent (default; auto-switches to project with --agent) / project
-        #[arg(long)]
+        #[arg(long, value_parser = ["agent", "project"])]
         by: Option<String>,
         /// Output format: grid (default, single-line rounded grid) / md (markdown source) / text
-        #[arg(long, default_value = "grid")]
+        #[arg(long, default_value = "grid", value_parser = ["grid", "md", "text"])]
         format: String,
     },
     /// Delete sessions: by id or by filters (dry-run preview by default; --yes to execute)
@@ -140,38 +140,8 @@ enum Cmd {
         #[arg(short = 'v', long)]
         verbose: bool,
         /// Output format: grid (default, single-line rounded grid) / md (markdown source) / text
-        #[arg(long, default_value = "grid")]
+        #[arg(long, default_value = "grid", value_parser = ["grid", "md", "text"])]
         format: String,
-    },
-    /// [Merged into delete] Rule-based bulk cleanup (dry-run by default; --yes to execute)
-    #[command(hide = true)]
-    Clean {
-        /// Older than this duration, e.g. 30d
-        #[arg(long)]
-        older_than: Option<String>,
-        /// Newer than this duration, e.g. 1d
-        #[arg(long)]
-        newer_than: Option<String>,
-        /// Larger than this size, e.g. 10M
-        #[arg(long)]
-        min_size: Option<String>,
-        #[arg(long)]
-        agent: Option<String>,
-        /// Project path contains
-        #[arg(long)]
-        project: Option<String>,
-        /// Keyword search (title / first prompt / project / id)
-        #[arg(long)]
-        search: Option<String>,
-        /// Only clean archived sessions
-        #[arg(long)]
-        archived_only: bool,
-        #[arg(long)]
-        yes: bool,
-        #[arg(long)]
-        hard: bool,
-        #[arg(long)]
-        force: bool,
     },
     /// Export a session as Markdown
     Export {
@@ -204,22 +174,7 @@ enum Cmd {
         #[arg(long)]
         all: bool,
         /// Output format: grid (default, single-line rounded grid) / md (markdown source) / text
-        #[arg(long, default_value = "grid")]
-        format: String,
-    },
-    /// [Merged into trash] List trash entries / restore
-    #[command(hide = true)]
-    Restore {
-        /// Entry id (lists all when omitted)
-        entry: Option<String>,
-        /// Show only the most recent N entries (default 20)
-        #[arg(short = 'n', long)]
-        limit: Option<usize>,
-        /// Show all entries
-        #[arg(long)]
-        all: bool,
-        /// Output format: grid (default, single-line rounded grid) / md (markdown source) / text
-        #[arg(long, default_value = "grid")]
+        #[arg(long, default_value = "grid", value_parser = ["grid", "md", "text"])]
         format: String,
     },
 }
@@ -310,48 +265,7 @@ fn main() -> anyhow::Result<()> {
             verbose,
             Some(format),
         ),
-        Some(Cmd::Clean {
-            older_than,
-            newer_than,
-            min_size,
-            agent,
-            project,
-            search,
-            archived_only,
-            yes,
-            hard,
-            force,
-        }) => {
-            eprintln!("[deprecated] clean has been merged into delete, same args; e.g.: agent-sessions delete --older-than 30d --yes");
-            cmd::delete(
-                vec![],
-                agent,
-                cmd::DeleteFilter {
-                    older_than,
-                    newer_than,
-                    min_size,
-                    search,
-                    project,
-                    archived_only,
-                    last: None,
-                },
-                yes,
-                hard,
-                force,
-                false,
-                None,
-            )
-        }
         Some(Cmd::Export { id, agent, out }) => cmd::export(id, agent, out),
-        Some(Cmd::Restore {
-            entry,
-            limit,
-            all,
-            format,
-        }) => {
-            eprintln!("[deprecated] restore has been merged into trash, use: agent-sessions trash --restore <entry>");
-            cmd::trash(None, entry, false, false, limit, all, Some(format))
-        }
         Some(Cmd::Trash {
             restore,
             purge,

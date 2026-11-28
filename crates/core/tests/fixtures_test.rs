@@ -116,6 +116,12 @@ fn claude_code_scan_plan_delete_restore() {
     let hist = std::fs::read_to_string(root.join(".claude/history.jsonl")).unwrap();
     assert_eq!(hist.lines().count(), 2);
 
+    // Restore is idempotent: repeating it must not duplicate jsonl lines.
+    let notes = trash.restore(&entry).unwrap();
+    assert!(notes.iter().any(|n| n.contains("此前已恢复")));
+    let hist = std::fs::read_to_string(root.join(".claude/history.jsonl")).unwrap();
+    assert_eq!(hist.lines().count(), 2, "重复 restore 不应重复回插");
+
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -731,4 +737,154 @@ fn transcript_parse_export_blocks() {
     assert!(!blocks[1].lines.iter().any(|l| l.starts_with('#')));
     assert_eq!(blocks[2].role, Role::User);
     assert!(blocks.iter().all(|b| !b.lines.is_empty()));
+}
+
+// ---------- filter safety ----------
+
+#[test]
+fn project_filter_excludes_unknown_project() {
+    use agent_sessions_core::clean::CleanFilter;
+    let mk = |id: &str, project: Option<&str>| Session {
+        id: id.into(),
+        project: project.map(|s| s.to_string()),
+        ..Default::default()
+    };
+    let sessions = vec![mk("known", Some("/tmp/foo")), mk("unknown", None)];
+    let filter = CleanFilter {
+        project_contains: Some("foo".into()),
+        ..Default::default()
+    };
+    let ids = filter.select(&sessions, Utc::now());
+    assert_eq!(
+        ids,
+        vec!["known".to_string()],
+        "project 未知的会话不应通过筛选"
+    );
+}
+
+#[test]
+fn orphan_child_is_selectable() {
+    use agent_sessions_core::clean::CleanFilter;
+    let sessions = vec![Session {
+        id: "orphan".into(),
+        parent_id: Some("deleted-parent".into()),
+        updated: Some(Utc::now() - Duration::days(60)),
+        ..Default::default()
+    }];
+    let filter = CleanFilter {
+        older_than: Some(Duration::days(30)),
+        ..Default::default()
+    };
+    let ids = filter.select(&sessions, Utc::now());
+    assert_eq!(
+        ids,
+        vec!["orphan".to_string()],
+        "父会话缺失的子会话应可被清理"
+    );
+}
+
+#[test]
+fn non_positive_duration_rejected() {
+    assert!(parse_human_duration("0d").is_none());
+    assert!(parse_human_duration("-1d").is_none());
+}
+
+// ---------- sqlite blob / schema-drift round trip ----------
+
+#[test]
+fn sqlite_blob_round_trip() {
+    use agent_sessions_core::dbutil;
+    let root = temp_root("blob");
+    let a = Connection::open(root.join("a.db")).unwrap();
+    a.execute_batch("CREATE TABLE t (id TEXT PRIMARY KEY, data BLOB, n INTEGER, s TEXT);")
+        .unwrap();
+    a.execute(
+        "INSERT INTO t VALUES ('x', ?1, 42, 'hi')",
+        [&b"\x00\xff\x01\x02"[..]],
+    )
+    .unwrap();
+    let rows = dbutil::select_rows_json(&a, "SELECT * FROM t").unwrap();
+    assert_eq!(
+        rows[0].get("data").unwrap(),
+        &serde_json::json!({"$blob": "AP8BAg=="}),
+        "blob 应无损编码"
+    );
+
+    let b = Connection::open(root.join("b.db")).unwrap();
+    b.execute_batch("CREATE TABLE t (id TEXT PRIMARY KEY, data BLOB, n INTEGER, s TEXT);")
+        .unwrap();
+    // Extra column simulates a snapshot taken before an agent removed it (schema drift).
+    let mut drifted = rows.clone();
+    drifted[0]["legacy_col"] = serde_json::json!("gone");
+    let (ins, ig) = dbutil::insert_rows(&b, "t", &drifted).unwrap();
+    assert_eq!((ins, ig), (1, 0));
+    let got: Vec<u8> = b
+        .query_row("SELECT data FROM t WHERE id='x'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(got, b"\x00\xff\x01\x02".to_vec(), "blob 应原样回插");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn codex_export_does_not_duplicate_small_rollouts() {
+    let root = temp_root("codex-export");
+    build_codex_fixture(&root);
+    let adapter = CodexAdapter {
+        root: root.join(".codex"),
+    };
+    let sessions = adapter.scan().unwrap();
+    let md = adapter.export_markdown(&sessions[0]).unwrap();
+    assert_eq!(
+        md.matches("hi codex").count(),
+        1,
+        "小 rollout 的 head/tail 窗口不应重复导出: {md}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn last_truncation_keeps_subtrees() {
+    use agent_sessions_core::clean::keep_latest_subtrees;
+    let mk = |id: &str, parent: Option<&str>, days: i64| Session {
+        id: id.into(),
+        parent_id: parent.map(|s| s.to_string()),
+        updated: Some(Utc::now() - Duration::days(days)),
+        ..Default::default()
+    };
+    let sessions = vec![
+        mk("old-root", None, 90),
+        mk("new-root", None, 1),
+        // Much older child; it must still ride along with its root.
+        mk("new-child", Some("new-root"), 80),
+    ];
+    let kept = keep_latest_subtrees(sessions, 1);
+    let ids: Vec<&str> = kept.iter().map(|s| s.id.as_str()).collect();
+    assert!(ids.contains(&"new-root"));
+    assert!(ids.contains(&"new-child"), "子会话不应被截断丢弃");
+    assert!(!ids.contains(&"old-root"));
+}
+
+#[test]
+fn descendant_depth_limit_is_a_hard_error() {
+    use agent_sessions_core::dbutil;
+    let root = temp_root("depth");
+    let conn = Connection::open(root.join("d.db")).unwrap();
+    conn.execute_batch("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT);")
+        .unwrap();
+    conn.execute("INSERT INTO session VALUES ('s0', NULL)", [])
+        .unwrap();
+    for i in 1..10 {
+        conn.execute(
+            "INSERT INTO session VALUES (?1, ?2)",
+            rusqlite::params![format!("s{i}"), format!("s{}", i - 1)],
+        )
+        .unwrap();
+    }
+    // 10 levels, limit 8: must fail instead of silently leaving s8/s9 behind.
+    let err = dbutil::descendant_ids(&conn, "session", "s0", 8).unwrap_err();
+    assert!(err.to_string().contains("层级超过"), "{err}");
+    // 20 levels: enough headroom.
+    let ids = dbutil::descendant_ids(&conn, "session", "s0", 20).unwrap();
+    assert_eq!(ids.len(), 10);
+    let _ = std::fs::remove_dir_all(&root);
 }

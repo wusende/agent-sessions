@@ -122,19 +122,13 @@ impl AgentAdapter for GrokAdapter {
             session: session.clone(),
             ..Default::default()
         };
-        if let Some(dir) = session.source.get("dir").and_then(|v| v.as_str()) {
-            let dir = PathBuf::from(dir);
+        if let Some(dir) = session.source_path("dir") {
             if dir.is_dir() {
                 plan.file_moves.push(FileMove { path: dir });
             }
         }
         // Scrub prompt_history.jsonl entries that reference the session by sessionId
-        if let Some(ph) = session
-            .source
-            .get("prompt_history")
-            .and_then(|v| v.as_str())
-        {
-            let path = PathBuf::from(ph);
+        if let Some(path) = session.source_path("prompt_history") {
             if path.exists() {
                 if let Ok(s) = std::fs::read_to_string(&path) {
                     let k1 = format!("\"sessionId\":\"{}\"", session.id);
@@ -151,14 +145,14 @@ impl AgentAdapter for GrokAdapter {
         Ok(plan)
     }
 
+    fn process_names(&self) -> Vec<String> {
+        vec!["grok".into()]
+    }
+
     fn export_markdown(&self, session: &Session) -> Result<String> {
-        let dir = PathBuf::from(
-            session
-                .source
-                .get("dir")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default(),
-        );
+        let dir = session
+            .source_path("dir")
+            .ok_or_else(|| anyhow::anyhow!("会话缺少目录信息,无法导出"))?;
         let chat = dir.join("chat_history.jsonl");
         let content = std::fs::read_to_string(&chat)?;
         let mut out = String::from("# 会话导出(grok)\n\n");

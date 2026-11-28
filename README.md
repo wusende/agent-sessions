@@ -30,8 +30,8 @@ cargo build --release
 ```
 
 The npm package bundles prebuilt binaries for Linux (glibc, x64/arm64), macOS
-(universal2) and Windows x64; installing needs only the npm registry and runs
-no install scripts.
+(universal2) and Windows x64; installing needs only the npm registry. Its
+`postinstall` script only prints a notice — no downloads, no configuration.
 
 Requires Rust 1.75+.
 
@@ -120,7 +120,11 @@ agent-sessions trash --empty --yes
 > **I want the tool to refuse deleting those agents' sessions,**
 > **so that a live agent can never be corrupted by a concurrent delete.**
 
-Guards check for running `codex` / `opencode` / `zcode` processes before execution; dry-run previews always work.
+Guards check for running `claude` / `codex` / `opencode` / `zcode` / `grok` /
+`commandcode` / `omp` / `pi` processes before execution; dry-run previews always
+work. Process names are matched exactly or by prefix (`codex`, `codex-cli`),
+never by bare substring. Agents that run inside a generic Node runtime may not
+be detectable and then rely on the `--force` semantics: exit the agent first.
 
 ### Read and keep
 
@@ -144,12 +148,13 @@ agent-sessions export <id-prefix> -o session.md
 
 ## Safety design
 
-1. **Dry-run by default** — `delete` / `clean` print the exact plan; `--yes` executes.
-2. **Trash with manifests** — deletions move to `~/.local/share/agent-sessions/trash/<agent>/<ts>_<id>/`; the manifest records original paths and the deleted SQLite rows; `trash --restore` replays them atomically.
-3. **Snapshot cap** — SQLite row snapshots are streamed with an early-abort limit (default 200 MB); over-limit sessions are refused with a hint instead of being deleted blindly.
-4. **Process guards** — refuses to delete sessions of a running `codex` / `opencode` / `zcode` (`--force` overrides).
+1. **Dry-run by default** — `delete` prints the exact plan; `--yes` executes.
+2. **Trash with manifests** — deletions move to `~/.local/share/agent-sessions/trash/<agent>/<ts>_<id>/`; the manifest records original paths and the deleted SQLite rows, and is persisted before each destructive step (including inside the SQLite transaction). `trash --restore` replays them; restoring twice is safe and never duplicates index lines.
+3. **Snapshot cap** — SQLite row snapshots are streamed with an early-abort limit (default 200 MB, global across every database in one delete); over-limit sessions are refused with a hint instead of being deleted blindly.
+4. **Process guards** — refuses to delete sessions of a running agent (`--force` overrides).
 5. **Transactional SQLite** — `BEGIN IMMEDIATE` + `busy_timeout` + explicit `PRAGMA foreign_keys=ON`, so cascades fire and a locked db aborts instead of half-deleting.
 6. **Credentials never touched** — `settings.json`, `auth` files, `config.toml`, opencode credential tables are all on the deny list.
+7. **No silent scope widening** — unknown `--agent`, unparseable `--older-than` / `--min-size`, non-positive durations and unknown `--format` values are hard errors.
 
 ## Supported agents
 

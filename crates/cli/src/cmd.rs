@@ -16,6 +16,47 @@ pub fn scan_sessions() -> Result<Vec<Session>> {
     agent_sessions_core::scan_all_default()
 }
 
+/// Validated parse helpers: a typo in a filter must fail loudly. Silently dropping
+/// an unparseable `--agent` / `--older-than` / `--min-size` would widen a delete
+/// to every session.
+fn agent_choices() -> String {
+    AgentKind::all()
+        .iter()
+        .map(|k| k.key())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn parse_agent_arg(v: &Option<String>) -> Result<Option<AgentKind>> {
+    match v {
+        None => Ok(None),
+        Some(s) => match AgentKind::parse_key(s) {
+            Some(k) => Ok(Some(k)),
+            None => anyhow::bail!("未知 agent: {s} (可选: {})", agent_choices()),
+        },
+    }
+}
+
+fn parse_duration_arg(flag: &str, v: &Option<String>) -> Result<Option<chrono::Duration>> {
+    match v {
+        None => Ok(None),
+        Some(s) => match parse_human_duration(s) {
+            Some(d) => Ok(Some(d)),
+            None => anyhow::bail!("{flag} 参数无效: {s} (示例: 30d / 12h / 2w,必须大于 0)"),
+        },
+    }
+}
+
+fn parse_size_arg(flag: &str, v: &Option<String>) -> Result<Option<u64>> {
+    match v {
+        None => Ok(None),
+        Some(s) => match parse_human_size(s) {
+            Some(n) => Ok(Some(n)),
+            None => anyhow::bail!("{flag} 参数无效: {s} (示例: 10M / 1G / 500K)"),
+        },
+    }
+}
+
 fn fmt_time(dt: Option<DateTime<Utc>>) -> String {
     match dt {
         Some(t) => t.with_timezone(&Local).format("%m-%d %H:%M").to_string(),
@@ -93,18 +134,27 @@ fn table_string(headers: &[&str], rows: &[Vec<String>], aligns: &[Col], fmt: Tab
             format!("{}\n", t)
         }
         TableFmt::Md => {
-            let mut widths: Vec<usize> = headers.iter().map(|h| h.width()).collect();
-            for r in rows {
+            let esc = |s: &str| s.replace('|', "\\|");
+            let hdrs: Vec<String> = headers.iter().map(|h| esc(h)).collect();
+            let body: Vec<Vec<String>> = rows
+                .iter()
+                .map(|r| {
+                    (0..n)
+                        .map(|i| esc(r.get(i).map(|c| c.as_str()).unwrap_or("")))
+                        .collect()
+                })
+                .collect();
+            let mut widths: Vec<usize> = hdrs.iter().map(|h| h.width()).collect();
+            for r in &body {
                 for (i, c) in r.iter().enumerate().take(n) {
                     widths[i] = widths[i].max(c.width());
                 }
             }
-            let esc = |s: &str| s.replace('|', "\\|");
             let mut s = String::new();
             s.push('|');
             for i in 0..n {
                 s.push(' ');
-                s.push_str(&pad_cell(&esc(headers[i]), widths[i], Col::Left));
+                s.push_str(&pad_cell(&hdrs[i], widths[i], Col::Left));
                 s.push_str(" |");
             }
             s.push('\n');
@@ -118,12 +168,11 @@ fn table_string(headers: &[&str], rows: &[Vec<String>], aligns: &[Col], fmt: Tab
                 s.push_str(&format!(" {} |", sep));
             }
             s.push('\n');
-            for r in rows {
+            for r in &body {
                 s.push('|');
                 for i in 0..n {
-                    let cell = r.get(i).map(|c| esc(c)).unwrap_or_default();
                     s.push(' ');
-                    s.push_str(&pad_cell(&cell, widths[i], aligns[i]));
+                    s.push_str(&pad_cell(&r[i], widths[i], aligns[i]));
                     s.push_str(" |");
                 }
                 s.push('\n');
@@ -192,7 +241,13 @@ pub fn agents(format: Option<String>) -> Result<()> {
             ]);
             continue;
         }
-        let sessions = a.scan().unwrap_or_default();
+        let sessions = match a.scan() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[warn] 扫描 {} 失败: {}", a.kind().display_name(), e);
+                Vec::new()
+            }
+        };
         let total: u64 = sessions.iter().map(|s| s.size_bytes).sum();
         rows.push(vec![
             a.kind().display_name().into(),
@@ -238,13 +293,17 @@ pub fn list(
     verbose: bool,
     by: Option<String>,
 ) -> Result<()> {
+    // Validate first: a typo must not fall back to "no filter".
+    let agent_kind = parse_agent_arg(&agent)?;
+    let older = parse_duration_arg("--older-than", &older_than)?;
+    let min_size_bytes = parse_size_arg("--min-size", &min_size)?;
     let sessions = scan_sessions()?;
     let filter = CleanFilter {
-        agent: agent.as_deref().and_then(AgentKind::parse_key),
+        agent: agent_kind,
         project_contains: project,
-        older_than: older_than.as_deref().and_then(parse_human_duration),
+        older_than: older,
         newer_than: None,
-        min_size: min_size.as_deref().and_then(parse_human_size),
+        min_size: min_size_bytes,
         search,
         archived_only: false,
     };
@@ -536,22 +595,22 @@ pub struct StatFilter {
 }
 
 impl StatFilter {
-    fn to_clean(&self) -> CleanFilter {
-        CleanFilter {
-            agent: self.agent.as_deref().and_then(AgentKind::parse_key),
+    fn to_clean(&self) -> Result<CleanFilter> {
+        Ok(CleanFilter {
+            agent: parse_agent_arg(&self.agent)?,
             project_contains: self.project.clone(),
-            older_than: self.older_than.as_deref().and_then(parse_human_duration),
-            newer_than: self.newer_than.as_deref().and_then(parse_human_duration),
-            min_size: self.min_size.as_deref().and_then(parse_human_size),
+            older_than: parse_duration_arg("--older-than", &self.older_than)?,
+            newer_than: parse_duration_arg("--newer-than", &self.newer_than)?,
+            min_size: parse_size_arg("--min-size", &self.min_size)?,
             search: self.search.clone(),
             archived_only: false,
-        }
+        })
     }
 }
 
 pub fn stats(format: Option<String>, filter: StatFilter, by: Option<String>) -> Result<()> {
+    let clean = filter.to_clean()?;
     let all = scan_sessions()?;
-    let clean = filter.to_clean();
     let ids: std::collections::HashSet<String> =
         clean.select(&all, Utc::now()).into_iter().collect();
     let sessions: Vec<&Session> = all.iter().filter(|s| ids.contains(&s.id)).collect();
@@ -802,11 +861,20 @@ fn delete_pipeline(
             }
         }
         println!(
-            "\n共 {} 个会话, 预计腾出 {}",
+            "\n共 {} 个会话, {} {}",
             plans.len(),
+            if hard {
+                "预计释放"
+            } else {
+                "预计移入回收站"
+            },
             human_size(total)
         );
-        println!("确认执行请加 --yes(默认移入回收站,可 restore;--hard 为物理删除)");
+        if hard {
+            println!("确认执行请加 --yes(物理删除,不可恢复)");
+        } else {
+            println!("确认执行请加 --yes(移入回收站,可 restore;trash --empty 后才释放磁盘)");
+        }
         return Ok(());
     }
 
@@ -868,10 +936,12 @@ fn delete_pipeline(
             println!("  {}", n);
         }
     }
-    println!("\n完成,腾出约 {}", human_size(total_freed));
     if hard {
+        println!("\n完成,已释放 {}", human_size(total_freed));
         println!("(物理删除,不可恢复)");
     } else {
+        println!("\n完成,已移入回收站 {}", human_size(total_freed));
+        println!("(文件仍在回收站中占用磁盘,trash --empty 后释放)");
         println!("恢复: agent-sessions trash --restore <条目>");
     }
     Ok(())
@@ -918,17 +988,26 @@ pub fn delete(
     if !ids.is_empty() && has_filter {
         bail!("id 与筛选条件不能同时使用:点名删除用 id,批量删除用筛选条件");
     }
+    if filter.last == Some(0) {
+        bail!("--last 必须大于 0");
+    }
+    // Validate every filter before scanning: an unparseable flag must never
+    // degrade into "no filter" and delete the whole store.
+    let agent_kind = parse_agent_arg(&agent)?;
+    let older = parse_duration_arg("--older-than", &filter.older_than)?;
+    let newer = parse_duration_arg("--newer-than", &filter.newer_than)?;
+    let min_size_bytes = parse_size_arg("--min-size", &filter.min_size)?;
     let sessions = scan_sessions()?;
     let targets = if !ids.is_empty() {
         resolve_sessions(&sessions, &ids, agent.as_ref())?
     } else if has_filter {
         // Filter-based delete: reuse the clean rule engine
         let f = CleanFilter {
-            agent: agent.as_deref().and_then(AgentKind::parse_key),
+            agent: agent_kind,
             project_contains: filter.project,
-            older_than: filter.older_than.as_deref().and_then(parse_human_duration),
-            newer_than: filter.newer_than.as_deref().and_then(parse_human_duration),
-            min_size: filter.min_size.as_deref().and_then(parse_human_size),
+            older_than: older,
+            newer_than: newer,
+            min_size: min_size_bytes,
             search: filter.search,
             archived_only: filter.archived_only,
         };
@@ -943,23 +1022,22 @@ pub fn delete(
             println!("没有匹配的会话");
             return Ok(());
         }
-        // --last N: keep the most recent N by update time
-        let matched = picked.len();
-        let mut sorted = picked;
-        sorted.sort_by(|a, b| {
-            b.updated
-                .unwrap_or_default()
-                .cmp(&a.updated.unwrap_or_default())
-        });
+        // --last N: keep the N most recent ROOT sessions, then expand their
+        // descendants so truncation never splits a parent/child subtree.
         if let Some(n) = filter.last {
-            sorted.truncate(n);
-        }
-        if sorted.len() < matched {
-            println!("匹配 {} 个会话,取最近 {} 条", matched, sorted.len());
+            let matched = picked.len();
+            let kept = agent_sessions_core::clean::keep_latest_subtrees(picked, n);
+            println!(
+                "匹配 {} 个会话,取最近 {} 个主会话(含子会话共 {} 个)",
+                matched,
+                n,
+                kept.len()
+            );
+            kept
         } else {
-            println!("匹配 {} 个会话(含子会话)", matched);
+            println!("匹配 {} 个会话(含子会话)", picked.len());
+            picked
         }
-        sorted
     } else {
         bail!(
             "delete 需要 id 或至少一个筛选条件:\n  \
@@ -991,6 +1069,11 @@ pub fn export(id: String, agent: Option<String>, out: Option<String>) -> Result<
             dir
         }
     };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
     std::fs::write(&path, md)?;
     println!("已导出: {}", path.display());
     Ok(())
@@ -1023,7 +1106,7 @@ pub fn trash(
     }
 
     if let Some(id) = purge {
-        let entry = trash.entry_path(&id);
+        let entry = trash.entry_path(&id)?;
         if !entry.join("manifest.json").exists() {
             bail!("回收站条目不存在: {}(用 agent-sessions trash 查看)", id);
         }
@@ -1043,7 +1126,12 @@ pub fn trash(
     let items = trash.list();
     let sizes: Vec<u64> = items
         .iter()
-        .map(|m| size_of_path(&trash.entry_path(&m.id)))
+        .map(|m| {
+            trash
+                .entry_path(&m.id)
+                .map(|p| size_of_path(&p))
+                .unwrap_or(0)
+        })
         .collect();
     let total: u64 = sizes.iter().sum();
 

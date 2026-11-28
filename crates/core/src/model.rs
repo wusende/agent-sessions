@@ -5,17 +5,37 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum AgentKind {
     #[default]
+    #[serde(rename = "claude-code")]
     ClaudeCode,
+    #[serde(rename = "codex")]
     Codex,
+    #[serde(rename = "zcode")]
     ZCode,
+    #[serde(rename = "opencode")]
     Opencode,
+    #[serde(rename = "grok")]
     Grok,
+    #[serde(rename = "commandcode")]
     CommandCode,
+    #[serde(rename = "omp")]
     Omp,
+    #[serde(rename = "pi")]
     Pi,
 }
 
 impl AgentKind {
+    /// Single source of truth for the agent list (adapters, stats, CLI help).
+    pub const ALL: [AgentKind; 8] = [
+        AgentKind::ClaudeCode,
+        AgentKind::Codex,
+        AgentKind::ZCode,
+        AgentKind::Opencode,
+        AgentKind::Grok,
+        AgentKind::CommandCode,
+        AgentKind::Omp,
+        AgentKind::Pi,
+    ];
+
     pub fn key(&self) -> &'static str {
         match self {
             AgentKind::ClaudeCode => "claude-code",
@@ -57,17 +77,8 @@ impl AgentKind {
         })
     }
 
-    pub fn all() -> [AgentKind; 8] {
-        [
-            AgentKind::ClaudeCode,
-            AgentKind::Codex,
-            AgentKind::ZCode,
-            AgentKind::Opencode,
-            AgentKind::Grok,
-            AgentKind::CommandCode,
-            AgentKind::Omp,
-            AgentKind::Pi,
-        ]
+    pub fn all() -> &'static [AgentKind] {
+        &Self::ALL
     }
 }
 
@@ -95,6 +106,15 @@ pub struct Session {
 }
 
 impl Session {
+    /// Adapter-private path from `source` (e.g. "jsonl", "dir"); None when absent or empty.
+    pub fn source_path(&self, key: &str) -> Option<std::path::PathBuf> {
+        self.source
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+
     /// Display title: prefers title, falls back to truncated first_prompt
     pub fn display_title(&self) -> String {
         if let Some(t) = &self.title {
@@ -129,11 +149,15 @@ pub fn human_size(bytes: u64) -> String {
     bytesize::to_string(bytes, true)
 }
 
-/// Parses "30d" / "12h" / "45m" / "90d" etc.
+/// Parses "30d" / "12h" / "45m" / "90d" etc. Non-positive durations are rejected:
+/// `--older-than -1d` / `0d` must never silently widen a deletion to everything.
 pub fn parse_human_duration(s: &str) -> Option<chrono::Duration> {
     let s = s.trim().to_lowercase();
     let (num, unit) = s.split_at(s.find(|c: char| c.is_ascii_alphabetic())?);
     let n: i64 = num.trim().parse().ok()?;
+    if n <= 0 {
+        return None;
+    }
     match unit {
         "d" | "day" | "days" => Some(chrono::Duration::days(n)),
         "h" | "hour" | "hours" => Some(chrono::Duration::hours(n)),
