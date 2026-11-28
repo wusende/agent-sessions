@@ -137,10 +137,23 @@ agent-sessions export <id-prefix> -o session.md
 
 ## Install
 
+From a registry:
+
+```bash
+cargo install agent-sessions
+npm install -g agent-sessions
+```
+
+From source:
+
 ```bash
 cargo build --release
 # binary at target/release/agent-sessions
 ```
+
+The npm package bundles prebuilt binaries for Linux (glibc, x64/arm64), macOS
+(universal2) and Windows x64; installing needs only the npm registry and runs
+no install scripts.
 
 Requires Rust 1.75+.
 

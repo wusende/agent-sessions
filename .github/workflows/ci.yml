@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --release --workspace
+
+  # The crate packages are what `cargo install agent-sessions` compiles, and
+  # the npm package is built from the same workspace version — check both
+  # without needing any platform binary.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Only the core crate can be packaged before a release: the CLI's manifest
+      # names agent-sessions-core as a registry dependency, so cargo refuses to
+      # package it until that version exists on crates.io. CI builds and tests
+      # the CLI instead; the release script publishes core first.
+      - name: cargo package (core)
+        run: cargo package -p agent-sessions-core --locked --no-verify
+      - name: npm packaging scripts
+        run: |
+          bash -n scripts/npm-pack.sh
+          bash -n scripts/npm-publish.sh
+          bash -n scripts/cargo-publish.sh
+          node --check npm/agent-sessions/bin/agent-sessions.js
+          node -e "JSON.parse(require('node:fs').readFileSync('npm/agent-sessions/package.json', 'utf8'))"
+      # The tracked launcher manifest is committed, so a release commit that bumps
+      # Cargo.toml but not it would publish a correct version while leaving the
+      # repo lying about it. npm-pack.sh writes the file back only in the runner.
+      - name: npm manifest matches Cargo.toml
+        run: bash scripts/npm-pack.sh --check-version

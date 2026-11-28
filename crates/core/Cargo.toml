@@ -3,7 +3,12 @@ name = "agent-sessions-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
 description = "Cross-agent AI session scanner/cleaner core library"
+keywords = ["ai", "agents", "sessions", "cleanup"]
+categories = ["filesystem"]
 
 [dependencies]
 serde.workspace = true

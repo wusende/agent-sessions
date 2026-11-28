@@ -1,0 +1,39 @@
+{
+  "name": "agent-sessions",
+  "version": "0.1.0",
+  "description": "One CLI to manage AI coding-agent sessions across Claude Code, Codex, ZCode, opencode, grok, Command Code, omp and pi: scan, stats, safe delete, export.",
+  "license": "MIT",
+  "author": "wusende",
+  "homepage": "https://github.com/wusende/agent-sessions#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wusende/agent-sessions.git"
+  },
+  "bugs": {
+    "url": "https://github.com/wusende/agent-sessions/issues"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "session",
+    "claude-code",
+    "codex",
+    "opencode",
+    "zcode",
+    "cleanup",
+    "cli"
+  ],
+  "bin": {
+    "agent-sessions": "bin/agent-sessions.js"
+  },
+  "files": [
+    "bin/",
+    "vendor/"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

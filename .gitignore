@@ -1,4 +1,7 @@
 /target
 Cargo.lock.bak
+
+# Staged npm packages (scripts/npm-pack.sh); regenerated, never committed
+npm/dist/
 *.swp
 .DS_Store
