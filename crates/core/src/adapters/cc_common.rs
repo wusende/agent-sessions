@@ -243,6 +243,101 @@ pub fn export_cc_like(path: &Path, assistant_label: &str) -> Result<String> {
     Ok(out)
 }
 
+/// Order clause for an opencode/zcode-style `part` table. Different versions add
+/// or drop `time_created`/`sequence`; ordering by a missing column would fail.
+pub fn part_order(conn: &rusqlite::Connection, table: &str) -> String {
+    let mut cols = Vec::new();
+    if crate::dbutil::has_column(conn, table, "time_created") {
+        cols.push("time_created");
+    }
+    if crate::dbutil::has_column(conn, table, "sequence") {
+        cols.push("sequence");
+    } else if crate::dbutil::has_column(conn, table, "id") {
+        cols.push("id");
+    }
+    if cols.is_empty() {
+        "rowid".to_string()
+    } else {
+        cols.join(", ")
+    }
+}
+
+/// Extract display text from a content value: either a plain string or an array
+/// of blocks (`{"type":"text","text":...}`). Thinking/tool blocks are ignored.
+pub fn content_text(v: &Value) -> Option<String> {
+    fn is_context_noise(t: &str) -> bool {
+        let t = t.trim_start();
+        t.starts_with("<user_info>")
+            || t.starts_with("<environment_context>")
+            || t.starts_with("<user_instructions>")
+            || t.starts_with("<INSTRUCTIONS>")
+            || t.starts_with("# AGENTS.md instructions for")
+    }
+    fn block_text(b: &Value) -> Option<&str> {
+        let ty = b.get("type").and_then(|t| t.as_str())?;
+        if !matches!(ty, "text" | "input_text" | "output_text") {
+            return None;
+        }
+        b.get("text")
+            .and_then(|t| t.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_context_noise(s))
+    }
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty() && !is_context_noise(t)).then(|| t.to_string())
+        }
+        Value::Array(arr) => {
+            let parts: Vec<&str> = arr.iter().filter_map(block_text).collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))
+        }
+        _ => None,
+    }
+}
+
+/// Append one transcript block in the format `transcript::parse_export` expects.
+pub fn append_message(out: &mut String, who: &str, ts: Option<String>, text: &str) {
+    out.push_str(&format!("## {}\n\n", who));
+    if let Some(ts) = ts {
+        out.push_str(&format!("⏱ {}\n\n", ts));
+    }
+    out.push_str(text.trim_end());
+    out.push_str("\n\n");
+}
+
+/// Read a jsonl file line by line and collect user/assistant text blocks.
+/// `pick` maps one parsed line to `(who, text)`; None skips the line.
+/// Stops with a marker once the export exceeds 2 MB.
+pub fn export_message_stream(
+    path: &Path,
+    header: &str,
+    mut pick: impl FnMut(&Value) -> Option<(String, Option<String>, String)>,
+) -> Result<String> {
+    use std::io::BufRead;
+    let mut out = String::from(header);
+    let file = std::fs::File::open(path)?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut buf = String::new();
+    loop {
+        buf.clear();
+        if reader.read_line(&mut buf)? == 0 {
+            break;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(buf.trim()) else {
+            continue;
+        };
+        if let Some((who, ts, text)) = pick(&obj) {
+            append_message(&mut out, &who, ts, &text);
+            if out.len() > 2 * 1024 * 1024 {
+                out.push_str("\n> (会话过长,导出已截断)\n");
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Recursively collect "text" string fields from any JSON value (defensive; used by zcode/opencode exports)
 pub fn collect_texts(v: &Value, out: &mut Vec<String>, depth: usize) {
     if depth > 6 {

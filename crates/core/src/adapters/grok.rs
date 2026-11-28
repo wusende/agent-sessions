@@ -154,33 +154,20 @@ impl AgentAdapter for GrokAdapter {
             .source_path("dir")
             .ok_or_else(|| anyhow::anyhow!("会话缺少目录信息,无法导出"))?;
         let chat = dir.join("chat_history.jsonl");
-        let content = std::fs::read_to_string(&chat)?;
-        let mut out = String::from("# 会话导出(grok)\n\n");
-        for line in content.lines() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                continue;
+        // chat_history rows are {"type":"user|assistant|system", "content": str|[{type,text}]}.
+        // Synthetic user rows (synthetic_reason) are injected context, not user input.
+        super::cc_common::export_message_stream(&chat, "# 会话导出(grok)\n\n", |o| {
+            let who = match o.get("type").and_then(|v| v.as_str()) {
+                Some("user") if o.get("synthetic_reason").is_none() => "🧑 用户",
+                Some("assistant") => "🤖 Grok",
+                _ => return None,
             };
-            // Defensive: locate the role/message fields
-            let role = v
-                .get("role")
-                .or_else(|| v.get("message").and_then(|m| m.get("role")))
-                .and_then(|r| r.as_str())
-                .unwrap_or("");
-            let texts = {
-                let mut t = Vec::new();
-                super::cc_common::collect_texts(&v, &mut t, 0);
-                t
-            };
-            if texts.is_empty() {
-                continue;
-            }
-            let who = match role {
-                "user" => "🧑 用户",
-                "assistant" => "🤖 Grok",
-                _ => continue,
-            };
-            out.push_str(&format!("## {}\n\n{}\n\n", who, texts.join("\n\n")));
-        }
-        Ok(out)
+            let text = super::cc_common::content_text(o.get("content")?)?;
+            let ts = o
+                .get("timestamp")
+                .or_else(|| o.get("created_at"))
+                .and_then(super::cc_common::fmt_short_any);
+            Some((who.to_string(), ts, text))
+        })
     }
 }

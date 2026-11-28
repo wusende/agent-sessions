@@ -261,62 +261,71 @@ impl AgentAdapter for ZcodeAdapter {
         let conn = dbutil::open_read_only(&db)?;
         let id = super::sql_literal(&session.id);
         let mut out = String::from("# 会话导出(ZCode)\n\n");
-        // message rows + part text
-        let sql = format!(
-            "SELECT data, time_created FROM message WHERE session_id={id} ORDER BY time_created"
-        );
+        // Text lives in `part`; message rows carry role plus internal injections
+        // (`synthetic`, `visibility=model-only`) that must not appear in the transcript.
+        let sql = if dbutil::has_column(&conn, "message", "time_created") {
+            format!("SELECT id, data, time_created FROM message WHERE session_id={id} ORDER BY time_created")
+        } else {
+            format!("SELECT id, data FROM message WHERE session_id={id} ORDER BY rowid")
+        };
         let rows = dbutil::select_rows_json(&conn, &sql)?;
-        let mut count = 0;
+        let has_parts =
+            dbutil::table_exists(&conn, "part") && dbutil::has_column(&conn, "part", "message_id");
+        let mut part_stmt = if has_parts {
+            Some(conn.prepare(&format!(
+                "SELECT data FROM part WHERE message_id=?1 ORDER BY {}",
+                super::cc_common::part_order(&conn, "part")
+            ))?)
+        } else {
+            None
+        };
         for r in rows {
             let data = super::cc_common::parse_data_cell(r.get("data").unwrap_or(&Value::Null));
-            let role = data
-                .get("role")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string();
-            let mut texts = Vec::new();
-            super::cc_common::collect_texts(&data, &mut texts, 0);
-            if texts.is_empty() {
+            if data.get("synthetic").and_then(|v| v.as_bool()) == Some(true)
+                || data.get("visibility").and_then(|v| v.as_str()) == Some("model-only")
+            {
                 continue;
             }
-            let who = match role.as_str() {
-                "user" => "🧑 用户",
-                "assistant" => "🤖 ZCode",
-                _ => "📝 其他",
+            let who = match data.get("role").and_then(|v| v.as_str()) {
+                Some("user") => "🧑 用户",
+                Some("assistant") => "🤖 ZCode",
+                _ => continue,
             };
-            let ts_line = r
-                .get("time_created")
-                .and_then(super::cc_common::fmt_short_any)
-                .map(|t| format!("⏱ {}\n\n", t))
-                .unwrap_or_default();
-            out.push_str(&format!(
-                "## {}\n\n{}{}\n\n",
-                who,
-                ts_line,
-                texts.join("\n\n")
-            ));
-            count += 1;
-            if count > 400 {
-                out.push_str("\n> (消息过多,导出已截断)\n");
-                break;
-            }
-        }
-        if count == 0 {
-            // Fallback: try the part table
-            let sql = format!("SELECT data FROM part WHERE session_id={id} ORDER BY time_created");
-            if let Ok(rows) = dbutil::select_rows_json(&conn, &sql) {
-                for r in rows {
-                    let data = r.get("data").cloned().unwrap_or(Value::Null);
-                    let mut texts = Vec::new();
-                    super::cc_common::collect_texts(&data, &mut texts, 0);
-                    for t in texts {
-                        out.push_str(&format!("{}\n\n", t));
-                        count += 1;
-                        if count > 400 {
-                            break;
+            let mut texts: Vec<String> = Vec::new();
+            if let (Some(stmt), Some(mid)) =
+                (part_stmt.as_mut(), r.get("id").and_then(|v| v.as_str()))
+            {
+                for p in stmt.query_map([mid], |row| row.get::<_, String>(0))? {
+                    let pdata = super::cc_common::parse_data_cell(&Value::String(p?));
+                    if pdata.get("synthetic").and_then(|v| v.as_bool()) == Some(true) {
+                        continue;
+                    }
+                    if pdata.get("type").and_then(|v| v.as_str()) == Some("text") {
+                        if let Some(t) = pdata
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            texts.push(t.to_string());
                         }
                     }
                 }
+            }
+            if texts.is_empty() && part_stmt.is_none() {
+                // Legacy DB without a part table: best-effort scan of message data.
+                super::cc_common::collect_texts(&data, &mut texts, 0);
+            }
+            if texts.is_empty() {
+                continue;
+            }
+            let ts = r
+                .get("time_created")
+                .and_then(super::cc_common::fmt_short_any);
+            super::cc_common::append_message(&mut out, who, ts, &texts.join("\n\n"));
+            if out.len() > 2 * 1024 * 1024 {
+                out.push_str("\n> (会话过长,导出已截断)\n");
+                break;
             }
         }
         Ok(out)

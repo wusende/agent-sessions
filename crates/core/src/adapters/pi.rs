@@ -106,11 +106,23 @@ impl AgentAdapter for PiAdapter {
         let path = session
             .source_path("path")
             .ok_or_else(|| anyhow::anyhow!("会话缺少文件路径信息,无法导出"))?;
-        let content = std::fs::read_to_string(&path)?;
-        let mut out = String::from("# 会话导出(pi)\n\n```json\n");
-        // Small data volume; export verbatim
-        out.push_str(&content);
-        out.push_str("\n```\n");
-        Ok(out)
+        // pi JSONL: {"type":"message","message":{"role","content","timestamp"}}.
+        super::cc_common::export_message_stream(&path, "# 会话导出(pi)\n\n", |o| {
+            if o.get("type").and_then(|v| v.as_str()) != Some("message") {
+                return None;
+            }
+            let m = o.get("message")?;
+            let who = match m.get("role").and_then(|v| v.as_str()) {
+                Some("user") => "🧑 用户",
+                Some("assistant") => "🤖 pi",
+                _ => return None,
+            };
+            let text = super::cc_common::content_text(m.get("content")?)?;
+            let ts = m
+                .get("timestamp")
+                .and_then(super::cc_common::fmt_short_any)
+                .or_else(|| o.get("timestamp").and_then(super::cc_common::fmt_short_any));
+            Some((who.to_string(), ts, text))
+        })
     }
 }

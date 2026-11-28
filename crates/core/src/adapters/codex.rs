@@ -65,6 +65,8 @@ fn is_injection_noise(t: &str) -> bool {
     t.starts_with("<environment_context>")
         || t.starts_with("<user_instructions>")
         || t.starts_with("<turn_aborted>")
+        || t.starts_with("# AGENTS.md instructions for")
+        || t.starts_with("<INSTRUCTIONS>")
 }
 
 fn first_user_text_from_rollout(head: &str, tail: &str) -> Option<String> {
@@ -398,11 +400,16 @@ impl AgentAdapter for CodexAdapter {
         // for rollouts smaller than head+tail.
         let text = dbutil::read_window(&path, 512 * 1024, 512 * 1024)?;
         let mut out = String::from("# 会话导出(Codex)\n\n");
-        let mut total = 0usize;
-        // In newer rollouts, response_item already contains all user messages;
-        // event_msg user_message is a redundant copy, only needed by old versions without response_item user
-        let mut saw_ri_user = false;
-        for obj in dbutil::parse_jsonl_lines(&text) {
+        let objs = dbutil::parse_jsonl_lines(&text);
+        // Newer rollouts duplicate user prompts in event_msg; prefer response_item.
+        let has_ri_user = objs.iter().any(|o| {
+            o.get("type").and_then(|v| v.as_str()) == Some("response_item")
+                && o.get("payload")
+                    .and_then(|p| p.get("role"))
+                    .and_then(|r| r.as_str())
+                    == Some("user")
+        });
+        for obj in objs {
             let ty = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if ty == "session_meta" {
                 continue;
@@ -433,40 +440,28 @@ impl AgentAdapter for CodexAdapter {
                         } else {
                             "🤖 Codex"
                         };
-                        if role == "user" {
-                            saw_ri_user = true;
-                        }
-                        let ts_line = obj
+                        let ts = obj
                             .get("timestamp")
-                            .and_then(super::cc_common::fmt_short_ts)
-                            .map(|t| format!("⏱ {}\n\n", t))
-                            .unwrap_or_default();
-                        out.push_str(&format!(
-                            "## {}\n\n{}{}\n\n",
-                            who,
-                            ts_line,
-                            texts.join("\n\n")
-                        ));
+                            .and_then(super::cc_common::fmt_short_any);
+                        super::cc_common::append_message(&mut out, who, ts, &texts.join("\n\n"));
                     }
                 }
-            } else if ty == "event_msg" {
+            } else if ty == "event_msg" && !has_ri_user {
                 if let Some(p) = obj.get("payload") {
                     if p.get("type").and_then(|v| v.as_str()) == Some("user_message") {
                         if let Some(t) = p.get("message").and_then(|v| v.as_str()) {
-                            if !is_injection_noise(t.trim()) && !saw_ri_user {
-                                let ts_line = obj
+                            let t = t.trim();
+                            if !t.is_empty() && !is_injection_noise(t) {
+                                let ts = obj
                                     .get("timestamp")
-                                    .and_then(super::cc_common::fmt_short_ts)
-                                    .map(|s| format!("⏱ {}\n\n", s))
-                                    .unwrap_or_default();
-                                out.push_str(&format!("## 🧑 用户\n\n{}{}\n\n", ts_line, t));
+                                    .and_then(super::cc_common::fmt_short_any);
+                                super::cc_common::append_message(&mut out, "🧑 用户", ts, t);
                             }
                         }
                     }
                 }
             }
-            total += out.len();
-            if total > 2 * 1024 * 1024 {
+            if out.len() > 2 * 1024 * 1024 {
                 out.push_str("\n> (会话过长,导出已截断)\n");
                 break;
             }

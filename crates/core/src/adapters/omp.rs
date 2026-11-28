@@ -1,5 +1,5 @@
 use anyhow::Result;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 
 use crate::dbutil::{self, dir_size};
@@ -161,29 +161,23 @@ impl AgentAdapter for OmpAdapter {
         let jsonl = session
             .source_path("jsonl")
             .ok_or_else(|| anyhow::anyhow!("会话缺少 jsonl 路径信息,无法导出"))?;
-        let content = std::fs::read_to_string(&jsonl)?;
-        let mut out = String::from("# 会话导出(omp)\n\n");
-        for line in content.lines() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let role = v
-                .get("role")
-                .or_else(|| v.get("type"))
-                .and_then(|r| r.as_str())
-                .unwrap_or("");
-            let mut texts = Vec::new();
-            super::cc_common::collect_texts(&v, &mut texts, 0);
-            if texts.is_empty() {
-                continue;
+        // omp stores one event per line: {"type":"message","message":{"role","content","timestamp"}}.
+        super::cc_common::export_message_stream(&jsonl, "# 会话导出(omp)\n\n", |o| {
+            if o.get("type").and_then(|v| v.as_str()) != Some("message") {
+                return None;
             }
-            let who = match role {
-                "user" | "prompt" => "🧑 用户",
-                "assistant" | "agent" | "response" => "🤖 omp",
-                _ => continue,
+            let m = o.get("message")?;
+            let who = match m.get("role").and_then(|v| v.as_str()) {
+                Some("user") => "🧑 用户",
+                Some("assistant") => "🤖 omp",
+                _ => return None,
             };
-            out.push_str(&format!("## {}\n\n{}\n\n", who, texts.join("\n\n")));
-        }
-        Ok(out)
+            let text = super::cc_common::content_text(m.get("content")?)?;
+            let ts = o
+                .get("timestamp")
+                .and_then(super::cc_common::fmt_short_any)
+                .or_else(|| m.get("timestamp").and_then(super::cc_common::fmt_short_any));
+            Some((who.to_string(), ts, text))
+        })
     }
 }

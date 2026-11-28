@@ -245,7 +245,7 @@ fn build_zcode_fixture(root: &Path) {
          INSERT INTO session VALUES ('sess_sub-sub', 'sess_sub-agent1', '/tmp/zh', '孙会话', 1700000002000, 1700000600000, NULL);
          INSERT INTO message VALUES ('m1','sess_main-001','{\"role\":\"user\",\"parts\":[{\"text\":\"你好 zcode\"}]}');
          INSERT INTO message VALUES ('m2','sess_main-001','{\"role\":\"assistant\",\"parts\":[{\"text\":\"你好!\"}]}');
-         INSERT INTO part VALUES ('p1','m1','sess_main-001','{\"text\":\"你好 zcode\"}');
+         INSERT INTO part VALUES ('p1','m1','sess_main-001','{\"type\":\"text\",\"text\":\"你好 zcode\"}');
          INSERT INTO session_entry VALUES ('e1','sess_main-001','turn_started','{}');
          ",
     )
@@ -273,6 +273,11 @@ fn zcode_scan_plan_delete_restore() {
     assert_eq!(main.title.as_deref(), Some("主会话"));
     assert_eq!(main.message_count, Some(2));
     assert!(main.size_bytes > 0);
+
+    // Parts supply the text; message.data's nested copy must not duplicate it.
+    let md = adapter.export_markdown(main).unwrap();
+    assert!(md.contains("你好 zcode"), "zcode 导出为空: {md}");
+    assert_eq!(md.matches("你好 zcode").count(), 1, "不应重复: {md}");
 
     let plan = adapter.plan_delete(main).unwrap();
     // 1 db op + agents/artifacts directories; the plan must cover all 3 sessions
@@ -333,7 +338,12 @@ fn grok_scan_delete() {
     .unwrap();
     std::fs::write(
         sess.join("chat_history.jsonl"),
-        "{\"role\":\"user\",\"content\":\"hi\"}\n",
+        concat!(
+            "{\"type\":\"system\",\"content\":\"sys prompt\"}\n",
+            "{\"type\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi grok\"}]}\n",
+            "{\"type\":\"user\",\"synthetic_reason\":\"context\",\"content\":[{\"type\":\"text\",\"text\":\"injected context\"}]}\n",
+            "{\"type\":\"assistant\",\"content\":\"hello back\"}\n"
+        ),
     )
     .unwrap();
 
@@ -347,6 +357,14 @@ fn grok_scan_delete() {
     assert_eq!(s.model.as_deref(), Some("grok-4.6"));
     assert_eq!(s.message_count, Some(4));
     assert_eq!(s.project.as_deref(), Some("/tmp/grokproj"), "URL 解码");
+
+    let md = adapter.export_markdown(s).unwrap();
+    assert!(
+        md.contains("hi grok") && md.contains("hello back"),
+        "grok 导出: {md}"
+    );
+    assert!(!md.contains("injected context"), "synthetic 行不应导出");
+    assert!(!md.contains("sys prompt"));
 
     let plan = adapter.plan_delete(s).unwrap();
     let trash = trash_for(&root);
@@ -503,8 +521,8 @@ fn opencode_scan_delete_restore() {
          CREATE TABLE account (id TEXT PRIMARY KEY, access_token TEXT);  -- 凭据表,绝不能动
          INSERT INTO account VALUES ('a1','secret-token-do-not-touch');
          INSERT INTO session VALUES ('ses_abc', NULL, '/tmp/oc', '测试会话', 1700000000000, 1700002000000);
-         INSERT INTO message VALUES ('m1','ses_abc','{\"role\":\"user\",\"parts\":[{\"text\":\"你好 opencode\"}]}');
-         INSERT INTO part VALUES ('p1','m1','ses_abc','{\"text\":\"你好 opencode\"}');
+         INSERT INTO message VALUES ('m1','ses_abc','{\"role\":\"user\"}');
+         INSERT INTO part VALUES ('p1','m1','ses_abc','{\"type\":\"text\",\"text\":\"你好 opencode\"}');
         ",
     )
     .unwrap();
@@ -515,6 +533,11 @@ fn opencode_scan_delete_restore() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].title.as_deref(), Some("测试会话"));
     assert!(sessions[0].size_bytes > 0);
+
+    // Text lives in `part`, not `message.data`; the export must read it exactly once.
+    let md = adapter.export_markdown(&sessions[0]).unwrap();
+    assert!(md.contains("你好 opencode"), "opencode 导出为空: {md}");
+    assert_eq!(md.matches("你好 opencode").count(), 1);
 
     let plan = adapter.plan_delete(&sessions[0]).unwrap();
     assert_eq!(plan.db_ops.len(), 1);
@@ -886,5 +909,107 @@ fn descendant_depth_limit_is_a_hard_error() {
     // 20 levels: enough headroom.
     let ids = dbutil::descendant_ids(&conn, "session", "s0", 20).unwrap();
     assert_eq!(ids.len(), 10);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---------- omp / pi export ----------
+
+#[test]
+fn omp_export_message_events() {
+    use agent_sessions_core::adapters::omp::OmpAdapter;
+    let root = temp_root("omp-exp");
+    let proj = root.join(".omp/agent/sessions/-tmp-proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let base = "2026-11-08T00-00-00-000Z_01a1b905-1981-73b9-9433-c7cb67782270";
+    let lines = [
+        serde_json::json!({"type":"session","id":"01a1b905-1981-73b9-9433-c7cb67782270","timestamp":"2026-11-08T00:00:00.000Z","cwd":"/tmp/proj"}),
+        serde_json::json!({"type":"message","timestamp":"2026-11-08T00:00:01.000Z","message":{"role":"system","content":"sys prompt"}}),
+        serde_json::json!({"type":"message","timestamp":"2026-11-08T00:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"omp question"}]}}),
+        serde_json::json!({"type":"message","timestamp":"2026-11-08T00:00:03.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"omp answer"}]}}),
+        serde_json::json!({"type":"message","timestamp":"2026-11-08T00:00:04.000Z","message":{"role":"toolResult","content":[{"type":"text","text":"tool output"}]}}),
+    ];
+    let body: String = lines
+        .iter()
+        .map(|l| format!("{}\n", l))
+        .collect::<Vec<_>>()
+        .join("");
+    std::fs::write(proj.join(format!("{base}.jsonl")), body).unwrap();
+
+    let adapter = OmpAdapter::from_home(&root);
+    let sessions = adapter.scan().unwrap();
+    assert_eq!(sessions.len(), 1);
+    let md = adapter.export_markdown(&sessions[0]).unwrap();
+    assert!(
+        md.contains("omp question") && md.contains("omp answer"),
+        "omp 导出: {md}"
+    );
+    assert!(!md.contains("tool output") && !md.contains("hidden") && !md.contains("sys prompt"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pi_export_message_events() {
+    use agent_sessions_core::adapters::pi::PiAdapter;
+    let root = temp_root("pi-exp");
+    let proj = root.join(".pi/agent/sessions/-tmp-proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let base = "2026-11-08T00-00-00-000Z_01a1b943-805f-72f0-9792-97256602f42f";
+    let lines = [
+        serde_json::json!({"type":"session","id":"01a1b943-805f-72f0-9792-97256602f42f","timestamp":"2026-11-08T00:00:00.000Z","cwd":"/tmp/proj"}),
+        serde_json::json!({"type":"message","message":{"role":"system","content":"sys prompt","timestamp":1794000000000i64}}),
+        serde_json::json!({"type":"message","message":{"role":"user","content":[{"type":"text","text":"pi question"}],"timestamp":1794000001000i64}}),
+        serde_json::json!({"type":"message","message":{"role":"assistant","content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"pi answer"}],"timestamp":1794000002000i64}}),
+        serde_json::json!({"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":"tool output"}],"timestamp":1794000003000i64}}),
+    ];
+    let body: String = lines
+        .iter()
+        .map(|l| format!("{}\n", l))
+        .collect::<Vec<_>>()
+        .join("");
+    std::fs::write(proj.join(format!("{base}.jsonl")), body).unwrap();
+
+    let adapter = PiAdapter::from_home(&root);
+    let sessions = adapter.scan().unwrap();
+    assert_eq!(sessions.len(), 1);
+    let md = adapter.export_markdown(&sessions[0]).unwrap();
+    assert!(
+        md.contains("pi question") && md.contains("pi answer"),
+        "pi 导出: {md}"
+    );
+    assert!(!md.contains("tool output") && !md.contains("hidden") && !md.contains("sys prompt"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn commandcode_export_message_events() {
+    use agent_sessions_core::adapters::commandcode::CommandCodeAdapter;
+    let root = temp_root("ccmd-exp");
+    let proj = root.join(".commandcode/projects/home-ares-demo");
+    std::fs::create_dir_all(&proj).unwrap();
+    let sid = "31f550cb-8c86-45db-8f42-fd7461858fc3";
+    let lines = [
+        serde_json::json!({"type":"session","version":3,"id":sid,"timestamp":"2026-11-08T00:00:00.000Z","cwd":"/tmp/demo"}),
+        serde_json::json!({"type":"message","id":"u1","parentId":null,"timestamp":"2026-11-08T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"cc question"}]}}),
+        serde_json::json!({"type":"message","id":"a1","parentId":"u1","timestamp":"2026-11-08T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"cc answer"}]}}),
+        serde_json::json!({"type":"message","id":"t1","parentId":"a1","timestamp":"2026-11-08T00:00:03.000Z","message":{"role":"toolResult","content":[{"type":"text","text":"tool output"}]}}),
+    ];
+    let body: String = lines
+        .iter()
+        .map(|l| format!("{}\n", l))
+        .collect::<Vec<_>>()
+        .join("");
+    std::fs::write(proj.join(format!("{sid}.jsonl")), body).unwrap();
+
+    let adapter = CommandCodeAdapter {
+        root: root.join(".commandcode"),
+    };
+    let sessions = adapter.scan().unwrap();
+    assert_eq!(sessions.len(), 1);
+    let md = adapter.export_markdown(&sessions[0]).unwrap();
+    assert!(
+        md.contains("cc question") && md.contains("cc answer"),
+        "commandcode 导出: {md}"
+    );
+    assert!(!md.contains("tool output") && !md.contains("hidden"));
     let _ = std::fs::remove_dir_all(&root);
 }

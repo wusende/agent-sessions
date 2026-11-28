@@ -2,7 +2,7 @@ use anyhow::Result;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-use super::cc_common::{analyze_cc_jsonl, export_cc_like, uuidish};
+use super::cc_common::{analyze_cc_jsonl, uuidish};
 use crate::dbutil::dir_size;
 use crate::model::{AgentKind, Session};
 use crate::traits::{AgentAdapter, DeletePlan, FileMove, JsonlFilter};
@@ -145,6 +145,23 @@ impl AgentAdapter for CommandCodeAdapter {
         let jsonl = session
             .source_path("jsonl")
             .ok_or_else(|| anyhow::anyhow!("会话缺少 jsonl 路径信息,无法导出"))?;
-        export_cc_like(&jsonl, "Command Code")
+        // Command Code uses pi-style events: {"type":"message","message":{"role","content"}}.
+        super::cc_common::export_message_stream(&jsonl, "# 会话导出(Command Code)\n\n", |o| {
+            if o.get("type").and_then(|v| v.as_str()) != Some("message") {
+                return None;
+            }
+            let m = o.get("message")?;
+            let who = match m.get("role").and_then(|v| v.as_str()) {
+                Some("user") => "🧑 用户",
+                Some("assistant") => "🤖 Command Code",
+                _ => return None,
+            };
+            let text = super::cc_common::content_text(m.get("content")?)?;
+            let ts = o
+                .get("timestamp")
+                .or_else(|| m.get("timestamp"))
+                .and_then(super::cc_common::fmt_short_any);
+            Some((who.to_string(), ts, text))
+        })
     }
 }
