@@ -1,0 +1,21 @@
+[package]
+name = "agent-sessions-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-agent AI session scanner/cleaner core library"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+rayon.workspace = true
+walkdir.workspace = true
+toml.workspace = true
+directories.workspace = true
+bytesize.workspace = true
+sysinfo.workspace = true
+percent-encoding.workspace = true
