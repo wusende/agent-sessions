@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage the single npm package under npm/dist/agent-sessions.
+# Stage the single npm package under npm/dist/agent-sessions-cli.
 #
 # Every platform's binary is bundled in vendor/, so installing needs only the
 # npm registry (and its mirrors) — no GitHub, no network at install time, and
@@ -55,7 +55,7 @@ version=$(awk '
 [ -n "$version" ] || { echo "cannot read the package version from Cargo.toml" >&2; exit 1; }
 
 if [ "$check_version" = true ]; then
-  NPM_MANIFEST=npm/agent-sessions/package.json NPM_VERSION=$version node -e '
+  NPM_MANIFEST=npm/agent-sessions-cli/package.json NPM_VERSION=$version node -e '
     const fs = require("node:fs");
     const file = process.env.NPM_MANIFEST;
     const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -64,7 +64,7 @@ if [ "$check_version" = true ]; then
       process.exit(1);
     }
   '
-  echo "ok: npm/agent-sessions/package.json is $version, matching Cargo.toml"
+  echo "ok: npm/agent-sessions-cli/package.json is $version, matching Cargo.toml"
   exit 0
 fi
 
@@ -73,7 +73,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 rm -rf "$dist"
-mkdir -p "$dist/agent-sessions/vendor"
+mkdir -p "$dist/agent-sessions-cli/vendor"
 
 # Linux ships one glibc binary per architecture (rusqlite's bundled SQLite is
 # a C dependency, so a static musl build needs a musl C toolchain and is not
@@ -138,12 +138,12 @@ if [ "$mode" = target ]; then
   esac
 fi
 
-echo "staging agent-sessions $version for npm (source: $mode)"
+echo "staging agent-sessions-cli $version for npm (source: $mode)"
 
 for entry in "${platforms[@]}"; do
   IFS='|' read -r slug asset bin _targets <<<"$entry"
 
-  dest="$dist/agent-sessions/vendor/$slug"
+  dest="$dist/agent-sessions-cli/vendor/$slug"
   mkdir -p "$dest"
 
   case "$mode" in
@@ -201,10 +201,10 @@ for entry in "${platforms[@]}"; do
   [ "$bin" = "agent-sessions.exe" ] || chmod 755 "$dest/$bin"
 done
 
-# The launcher package itself: manifest + bin from npm/agent-sessions,
+# The launcher package itself: manifest + bin from npm/agent-sessions-cli,
 # README/LICENSE for the registry page.
-cp -R npm/agent-sessions/. "$dist/agent-sessions/"
-cp README.md LICENSE "$dist/agent-sessions/"
+cp -R npm/agent-sessions-cli/. "$dist/agent-sessions-cli/"
+cp README.md LICENSE "$dist/agent-sessions-cli/"
 
 sync_manifest() {
   NPM_MANIFEST=$1 NPM_VERSION=$version node -e '
@@ -221,8 +221,8 @@ sync_manifest() {
   '
 }
 
-sync_manifest "$dist/agent-sessions/package.json"
-sync_manifest npm/agent-sessions/package.json
+sync_manifest "$dist/agent-sessions-cli/package.json"
+sync_manifest npm/agent-sessions-cli/package.json
 
 # Fail before publishing, not after.
 NPM_DIST=$dist NPM_VERSION=$version NPM_ALLOW_PARTIAL=$([ "$partial" = true ] && echo 1 || echo 0) node -e '
@@ -231,15 +231,17 @@ NPM_DIST=$dist NPM_VERSION=$version NPM_ALLOW_PARTIAL=$([ "$partial" = true ] &&
   const dist = process.env.NPM_DIST;
   const version = process.env.NPM_VERSION;
   const allowPartial = process.env.NPM_ALLOW_PARTIAL === "1";
-  const pkgDir = path.join(dist, "agent-sessions");
+  const pkgDir = path.join(dist, "agent-sessions-cli");
   const problems = [];
 
   const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-  if (pkg.name !== "agent-sessions") problems.push(`package.json says ${pkg.name}`);
+  if (pkg.name !== "agent-sessions-cli") problems.push(`package.json says ${pkg.name}`);
   if (pkg.version !== version) problems.push(`version ${pkg.version} != ${version}`);
   if (pkg.optionalDependencies) problems.push("optionalDependencies must be empty (binaries are bundled)");
-  if (pkg.scripts) problems.push("package must not run install scripts");
+  if (pkg.scripts?.postinstall !== "node bin/postinstall.js") problems.push("scripts.postinstall must be node bin/postinstall.js");
+  if (Object.keys(pkg.scripts ?? {}).length !== 1) problems.push(`unexpected install scripts: ${Object.keys(pkg.scripts ?? {})}`);
   if (!fs.existsSync(path.join(pkgDir, "bin", "agent-sessions.js"))) problems.push("bin/agent-sessions.js is missing");
+  if (!fs.existsSync(path.join(pkgDir, "bin", "postinstall.js"))) problems.push("bin/postinstall.js is missing");
   if (pkg.bin?.["agent-sessions"] !== "bin/agent-sessions.js") problems.push("bin.agent-sessions must point at bin/agent-sessions.js");
   if (Object.keys(pkg.bin ?? {}).length !== 1) problems.push(`unexpected bin names: ${Object.keys(pkg.bin)}`);
 
@@ -268,5 +270,5 @@ NPM_DIST=$dist NPM_VERSION=$version NPM_ALLOW_PARTIAL=$([ "$partial" = true ] &&
     process.exit(1);
   }
   const kind = allowPartial ? "partial: local platform only" : "all platforms";
-  console.log(`ok: agent-sessions@${version}, ${present.length}/${expected.length} platforms, ${(total / 1048576).toFixed(1)} MB unpacked (${kind})`);
+  console.log(`ok: agent-sessions-cli@${version}, ${present.length}/${expected.length} platforms, ${(total / 1048576).toFixed(1)} MB unpacked (${kind})`);
 '

@@ -159,7 +159,7 @@ jobs:
             agent-sessions-*.zip.sha256
             sha256sums.txt
 
-  # Publishes the crates, which is what `cargo install agent-sessions` compiles.
+  # Publishes the crates, which is what `cargo install agent-sessions-cli` compiles.
   # The core library goes first; scripts/cargo-publish.sh handles the order and
   # the registry-index lag. The version comes from Cargo.toml, so tagging is the
   # only release action.
@@ -200,7 +200,7 @@ jobs:
         run: bash scripts/cargo-publish.sh
 
   # Publishes the same binaries to npm as one self-contained package: every
-  # platform lives in vendor/ inside `agent-sessions`, so installing needs only
+  # platform lives in vendor/ inside `agent-sessions-cli`, so installing needs only
   # the npm registry (mirror-friendly) and runs no install scripts. Version
   # numbers come from Cargo.toml, so tagging is the only release action.
   #

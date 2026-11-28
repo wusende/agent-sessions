@@ -140,8 +140,8 @@ agent-sessions export <id-prefix> -o session.md
 From a registry:
 
 ```bash
-cargo install agent-sessions
-npm install -g agent-sessions
+cargo install agent-sessions-cli
+npm install -g agent-sessions-cli
 ```
 
 From source:

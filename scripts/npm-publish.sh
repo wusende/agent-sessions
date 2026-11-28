@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish the staged package (npm/dist/agent-sessions).
+# Publish the staged package (npm/dist/agent-sessions-cli).
 #
 #   scripts/npm-publish.sh              # publish (needs npm login + 2FA code)
 #   scripts/npm-publish.sh --dry-run    # show what would be uploaded
@@ -14,8 +14,8 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-if [ ! -d npm/dist/agent-sessions ]; then
-  echo "npm/dist/agent-sessions is missing — run scripts/npm-pack.sh first" >&2
+if [ ! -d npm/dist/agent-sessions-cli ]; then
+  echo "npm/dist/agent-sessions-cli is missing — run scripts/npm-pack.sh first" >&2
   exit 1
 fi
 
@@ -24,8 +24,8 @@ for arg in "$@"; do
   [ "$arg" = "--dry-run" ] && dry_run=true
 done
 
-name=$(node -p "require('./npm/dist/agent-sessions/package.json').name")
-version=$(node -p "require('./npm/dist/agent-sessions/package.json').version")
+name=$(node -p "require('./npm/dist/agent-sessions-cli/package.json').name")
+version=$(node -p "require('./npm/dist/agent-sessions-cli/package.json').version")
 
 if [ "$dry_run" = false ] && npm view "$name@$version" version >/dev/null 2>&1; then
   echo "skip $name@$version (already published)"
@@ -34,7 +34,7 @@ fi
 
 echo "publishing $name@$version"
 if [ "$#" -gt 0 ]; then
-  npm publish npm/dist/agent-sessions --access public "$@"
+  npm publish npm/dist/agent-sessions-cli --access public "$@"
 else
-  npm publish npm/dist/agent-sessions --access public
+  npm publish npm/dist/agent-sessions-cli --access public
 fi

@@ -1,5 +1,5 @@
 [package]
-name = "agent-sessions"
+name = "agent-sessions-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

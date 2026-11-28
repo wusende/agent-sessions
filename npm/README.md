@@ -5,23 +5,26 @@
 
 | registry | 包 | 发布方式 |
 |---|---|---|
-| crates.io | `agent-sessions-core`、`agent-sessions` | 打 tag 后 CI 自动发布（OIDC 无 token） |
-| npm | `agent-sessions` | 打 tag 后 CI 自动发布（OIDC 无 token） |
+| crates.io | `agent-sessions-core`、`agent-sessions-cli` | 打 tag 后 CI 自动发布（OIDC 无 token） |
+| npm | `agent-sessions-cli` | 打 tag 后 CI 自动发布（OIDC 无 token） |
 
-crates.io 上先发 `agent-sessions-core`（库），再发 `agent-sessions`（CLI，
+crates.io 上先发 `agent-sessions-core`（库），再发 `agent-sessions-cli`（CLI，
 依赖 core）；`scripts/cargo-publish.sh` 按这个顺序发，并在 registry 索引
-追平时自动重试。用户只需要 `cargo install agent-sessions`。
+追平时自动重试。用户只需要 `cargo install agent-sessions-cli`。
 
 ## npm 包的形态
 
-npm 上只有一个包 `agent-sessions`，里面**内置了 4 个平台的二进制**，启动壳
+npm 上只有一个包 `agent-sessions-cli`，里面**内置了 4 个平台的二进制**，启动壳
 按 `process.platform` / `process.arch` 选一个执行；Linux musl 系统
-（`process.report` 检测到无 glibc）直接提示改用 `cargo install`。**包名和命令都是
-`agent-sessions`**，所以没有 postinstall，安装过程不跑任何脚本。
+（`process.report` 检测到无 glibc）直接提示改用 `cargo install`。**包名是
+`agent-sessions-cli`，命令是 `agent-sessions`**：`bin` 只声明 `agent-sessions`，
+安装时的 postinstall 打印这条提示（写 `/dev/tty` 而不是 stdout——npm 默认
+`foreground-scripts=false` 会把脚本输出吞掉）。
 
 ```
-agent-sessions/
+agent-sessions-cli/
 ├── bin/agent-sessions.js     启动壳：选平台、透传参数/信号/退出码
+├── bin/postinstall.js        安装后打印「命令是 agent-sessions」
 ├── vendor/linux-x64/agent-sessions
 ├── vendor/linux-arm64/agent-sessions
 ├── vendor/darwin-universal/agent-sessions   universal2，两个架构共用
@@ -31,7 +34,7 @@ agent-sessions/
 Linux 每个架构出一份 glibc 构建（x86_64 在 ubuntu-22.04 上编，glibc 2.35
 下限；arm64 在 ubuntu-24.04-arm 上编，2.39）。**没有静态 musl 构建**：
 `rusqlite` 的 bundled SQLite 是 C 依赖，musl 目标需要 musl C 交叉工具链；
-启动壳在 musl 系统上给出明确提示并回退 `cargo install agent-sessions`。
+启动壳在 musl 系统上给出明确提示并回退 `cargo install agent-sessions-cli`。
 macOS 用 `lipo` 合成的 universal2，一份二进制覆盖
 x64 与 arm64（启动壳把 `darwin-x64` / `darwin-arm64` 都映射到该目录）。
 
@@ -55,7 +58,7 @@ x64 与 arm64（启动壳把 `darwin-x64` / `darwin-arm64` 都映射到该目录
    若账号仍在「新发布者审核」状态，`npm publish` 会生成 `0.0.0-stage` 占位包，
    需要去 npmjs.com 的 **Staged Packages** 批准，或提工单。
 
-3. **给 `agent-sessions` 配 Trusted Publisher**（npmjs.com → 包 → Settings → Trusted publishing）：
+3. **给 `agent-sessions-cli` 配 Trusted Publisher**（npmjs.com → 包 → Settings → Trusted publishing）：
 
    | 字段 | 值 |
    |---|---|
@@ -103,13 +106,13 @@ bash scripts/cargo-publish.sh             # 真正发布（先 core 后 cli）
 ## 每次发版
 
 版本号只写在根 `Cargo.toml` 的 `[workspace.package]`，`npm-pack.sh` 会同步进
-`npm/agent-sessions/package.json`；`npm/agent-sessions/package.json` 是入库文件，
+`npm/agent-sessions-cli/package.json`；`npm/agent-sessions-cli/package.json` 是入库文件，
 所以**发版提交必须把它一起改掉**——CI 的 `npm manifest matches Cargo.toml`
 步骤会拦截漂移（本地可先跑 `bash scripts/npm-pack.sh --check-version`）。
 
 ```bash
 # 1. 改 Cargo.toml 的 [workspace.package] version + crates/cli/Cargo.toml 里
-#    agent-sessions-core 的 version + npm/agent-sessions/package.json 的 version，提交
+#    agent-sessions-core 的 version + npm/agent-sessions-cli/package.json 的 version，提交
 #    （cargo-publish.sh 会校验前两者一致）
 # 2. 打 tag → CI 构建四平台二进制、发 Release、发 crates.io（两个 crate）、发 npm
 git tag v0.1.1 && git push origin v0.1.1
@@ -131,7 +134,7 @@ CI 里的 npm job 用本次构建产物（`--from-artifacts`），不依赖 Rele
 ```bash
 cargo build --release
 bash scripts/npm-pack.sh --from-target   # 只 stage 本机已构建的平台
-npm install -g ./npm/dist/agent-sessions
+npm install -g ./npm/dist/agent-sessions-cli
 agent-sessions --version
 ```
 
@@ -145,11 +148,11 @@ agent-sessions --version
 | `win32-x64` | `agent-sessions-x86_64-pc-windows-msvc.zip` | Windows 10+ |
 
 没覆盖的平台（musl Linux、Windows arm64、Linux armv7、xBSD 等）由启动壳给出
-明确提示并回退到 `cargo install agent-sessions`。
+明确提示并回退到 `cargo install agent-sessions-cli`。
 
 ## 文件
 
-- `npm/agent-sessions/` — 启动壳与清单（唯一提交的 package.json）
-- `scripts/npm-pack.sh` — 拉资产、校验 sha256、解包进 `npm/dist/agent-sessions/vendor/**`
+- `npm/agent-sessions-cli/` — 启动壳、postinstall 与清单（唯一提交的 package.json）
+- `scripts/npm-pack.sh` — 拉资产、校验 sha256、解包进 `npm/dist/agent-sessions-cli/vendor/**`
 - `scripts/npm-publish.sh` — 发布单包；已发布的版本自动跳过，2FA 码过期可直接重跑
 - `scripts/cargo-publish.sh` — 先发 core 再发 cli；已发布的版本自动跳过，索引延迟自动重试

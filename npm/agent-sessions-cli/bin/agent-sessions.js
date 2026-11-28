@@ -5,7 +5,8 @@
 // native binary.
 //
 // Every platform ships inside the package (see scripts/npm-pack.sh): installing
-// needs only the npm registry, never GitHub, and runs no install scripts.
+// needs only the npm registry, never GitHub. The only install script is
+// bin/postinstall.js, which prints the command name (`agent-sessions`).
 //
 // Dependency-free CommonJS on purpose: this runs before anything else is
 // installed and must survive every npm/pnpm/yarn node version.
@@ -33,7 +34,7 @@ function bail(reason) {
   process.stderr.write(
     `agent-sessions: ${reason}\n` +
       `No prebuilt binary for this system. Install from source instead:\n` +
-      `  cargo install agent-sessions\n` +
+      `  cargo install agent-sessions-cli\n` +
       `${HOMEPAGE}#install\n`,
   );
   process.exit(1);
@@ -66,7 +67,7 @@ const BIN = path.join(
 );
 
 if (!fs.existsSync(BIN)) {
-  bail(`${BIN} is missing (corrupt install? try: npm rebuild agent-sessions)`);
+  bail(`${BIN} is missing (corrupt install? try: npm rebuild agent-sessions-cli)`);
 }
 
 const child = spawn(BIN, process.argv.slice(2), {

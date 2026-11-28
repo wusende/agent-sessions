@@ -26,7 +26,7 @@ jobs:
       - name: Tests
         run: cargo test --release --workspace
 
-  # The crate packages are what `cargo install agent-sessions` compiles, and
+  # The crate packages are what `cargo install agent-sessions-cli` compiles, and
   # the npm package is built from the same workspace version — check both
   # without needing any platform binary.
   package:
@@ -46,8 +46,9 @@ jobs:
           bash -n scripts/npm-pack.sh
           bash -n scripts/npm-publish.sh
           bash -n scripts/cargo-publish.sh
-          node --check npm/agent-sessions/bin/agent-sessions.js
-          node -e "JSON.parse(require('node:fs').readFileSync('npm/agent-sessions/package.json', 'utf8'))"
+          node --check npm/agent-sessions-cli/bin/agent-sessions.js
+          node --check npm/agent-sessions-cli/bin/postinstall.js
+          node -e "JSON.parse(require('node:fs').readFileSync('npm/agent-sessions-cli/package.json', 'utf8'))"
       # The tracked launcher manifest is committed, so a release commit that bumps
       # Cargo.toml but not it would publish a correct version while leaving the
       # repo lying about it. npm-pack.sh writes the file back only in the runner.

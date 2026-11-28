@@ -62,7 +62,7 @@ if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
   fi
 fi
 
-packages=(agent-sessions-core agent-sessions)
+packages=(agent-sessions-core agent-sessions-cli)
 
 # Best-effort registry probe: an unreachable registry (proxy, outage) must not
 # block the publish attempt below.
@@ -79,13 +79,13 @@ if [ "$dry_run" = true ]; then
   cargo publish -p agent-sessions-core --dry-run --locked
   if published agent-sessions-core "$version"; then
     echo "dry-run: agent-sessions@$version"
-    cargo publish -p agent-sessions --dry-run --locked
+    cargo publish -p agent-sessions-cli --dry-run --locked
   else
     # cargo resolves the CLI's registry dependency when packaging it, and core
     # is not on crates.io yet, so a dry run cannot package the CLI. Build it
     # instead; the real publish runs after core lands (with retries).
-    echo "skip agent-sessions publish dry-run: core $version is not on crates.io yet"
-    cargo build -p agent-sessions --locked
+    echo "skip agent-sessions-cli publish dry-run: core $version is not on crates.io yet"
+    cargo build -p agent-sessions-cli --locked
   fi
   exit 0
 fi

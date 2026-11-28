@@ -1,5 +1,5 @@
 {
-  "name": "agent-sessions",
+  "name": "agent-sessions-cli",
   "version": "0.1.0",
   "description": "One CLI to manage AI coding-agent sessions across Claude Code, Codex, ZCode, opencode, grok, Command Code, omp and pi: scan, stats, safe delete, export.",
   "license": "MIT",
@@ -35,5 +35,8 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "scripts": {
+    "postinstall": "node bin/postinstall.js"
   }
 }
