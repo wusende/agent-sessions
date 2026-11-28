@@ -19,6 +19,8 @@ pub struct TranscriptBlock {
 }
 
 /// Parse the exported Markdown (per-message sections headed by `## 🧑 …` / `## 🤖 <agent>`).
+/// Only those emoji-prefixed headings are role markers; ordinary Markdown headings in
+/// the message body (`## 实现细节`, `# 注释`) are kept as content.
 /// Defensive: unknown formats are treated as Other; no content is dropped.
 pub fn parse_export(md: &str) -> Vec<TranscriptBlock> {
     let mut blocks: Vec<TranscriptBlock> = Vec::new();
@@ -26,38 +28,50 @@ pub fn parse_export(md: &str) -> Vec<TranscriptBlock> {
     for raw in md.lines() {
         let line = raw.trim_end();
         if let Some(h) = line.strip_prefix("## ") {
-            if let Some(b) = cur.take() {
-                blocks.push(b);
-            }
-            let (role, label) = if h.contains("用户") {
-                (Role::User, "You".to_string())
-            } else {
-                let name = h.replace("🤖", "").trim().to_string();
-                if name.is_empty() {
-                    (Role::Other, h.to_string())
-                } else {
-                    (Role::Assistant, name)
+            let parsed = h
+                .strip_prefix('🧑')
+                .map(|_| (Role::User, "You".to_string()))
+                .or_else(|| {
+                    h.strip_prefix('🤖')
+                        .map(|n| (Role::Assistant, n.trim().to_string()))
+                })
+                .or_else(|| {
+                    h.strip_prefix('📝')
+                        .map(|n| (Role::Other, n.trim().to_string()))
+                });
+            if let Some((role, mut label)) = parsed {
+                // A Markdown heading inside a message body is not a role marker.
+                if label.is_empty() {
+                    label = "·".to_string();
                 }
-            };
-            cur = Some(TranscriptBlock {
-                role,
-                label,
-                ts: None,
-                lines: vec![],
-            });
-            continue;
+                if let Some(b) = cur.take() {
+                    blocks.push(b);
+                }
+                cur = Some(TranscriptBlock {
+                    role,
+                    label,
+                    ts: None,
+                    lines: vec![],
+                });
+                continue;
+            }
         }
         // Timestamp metadata line (adapter emits "⏱ <time>" right after the header)
         if let Some(ts) = line.strip_prefix("⏱") {
             if let Some(b) = cur.as_mut() {
-                let t = ts.trim();
-                if !t.is_empty() {
-                    b.ts = Some(t.to_string());
+                // Only the metadata line right after the header: allow blank
+                // separator lines, but not text that merely starts with ⏱.
+                if b.ts.is_none() && b.lines.iter().all(|l| l.trim().is_empty()) {
+                    let t = ts.trim();
+                    if !t.is_empty() {
+                        b.lines.clear();
+                        b.ts = Some(t.to_string());
+                        continue;
+                    }
                 }
             }
-            continue;
         }
-        if line.starts_with("# ") {
+        if line.starts_with("# ") && cur.is_none() && blocks.is_empty() {
             continue; // Document title
         }
         match cur.as_mut() {

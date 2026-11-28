@@ -1013,3 +1013,32 @@ fn commandcode_export_message_events() {
     assert!(!md.contains("tool output") && !md.contains("hidden"));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn transcript_keeps_body_headings_and_late_timestamp() {
+    use agent_sessions_core::transcript::{parse_export, Role};
+    let md = concat!(
+        "# 会话导出(pi)\n\n",
+        "## 🧑 用户\n\n⏱ 01-01 00:00\n\n问题\n\n",
+        "## 🤖 pi\n\n## 正文标题\n\n内容\n# 注释\n⏱ 不是时间戳\n\n",
+        "## 🧑 用户\n\n继续\n"
+    );
+    let blocks = parse_export(md);
+    assert_eq!(
+        blocks.len(),
+        3,
+        "{:?}",
+        blocks.iter().map(|b| &b.label).collect::<Vec<_>>()
+    );
+    assert_eq!(blocks[0].role, Role::User);
+    assert_eq!(blocks[0].ts.as_deref(), Some("01-01 00:00"));
+    assert_eq!(blocks[1].label, "pi");
+    assert!(blocks[1].ts.is_none(), "正文中的 ⏱ 行不应成为时间戳");
+    for expected in ["## 正文标题", "# 注释", "⏱ 不是时间戳"] {
+        assert!(
+            blocks[1].lines.iter().any(|l| l == expected),
+            "正文行被丢弃: {expected}"
+        );
+    }
+    assert_eq!(blocks[2].lines, vec!["继续".to_string()]);
+}
