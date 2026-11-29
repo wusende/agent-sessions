@@ -23,6 +23,9 @@ enum Cmd {
         /// Output format: grid (default, single-line rounded grid) / md (markdown source) / text
         #[arg(long, default_value = "grid", value_parser = ["grid", "md", "text"])]
         format: String,
+        /// JSON output (takes precedence over format)
+        #[arg(long)]
+        json: bool,
     },
     /// List sessions
     List {
@@ -98,6 +101,9 @@ enum Cmd {
         /// Output format: grid (default, single-line rounded grid) / md (markdown source) / text
         #[arg(long, default_value = "grid", value_parser = ["grid", "md", "text"])]
         format: String,
+        /// JSON output (takes precedence over format)
+        #[arg(long)]
+        json: bool,
     },
     /// Delete sessions: by id or by filters (dry-run preview by default; --yes to execute)
     Delete {
@@ -142,6 +148,9 @@ enum Cmd {
         /// Output format: grid (default, single-line rounded grid) / md (markdown source) / text
         #[arg(long, default_value = "grid", value_parser = ["grid", "md", "text"])]
         format: String,
+        /// JSON output (takes precedence over format)
+        #[arg(long)]
+        json: bool,
     },
     /// Export a session as Markdown
     Export {
@@ -176,6 +185,9 @@ enum Cmd {
         /// Output format: grid (default, single-line rounded grid) / md (markdown source) / text
         #[arg(long, default_value = "grid", value_parser = ["grid", "md", "text"])]
         format: String,
+        /// JSON output (takes precedence over format)
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -184,7 +196,7 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         // arg_required_else_help: clap prints help and exits when no args are given
         None => Ok(()),
-        Some(Cmd::Agents { format }) => cmd::agents(Some(format)),
+        Some(Cmd::Agents { format, json }) => cmd::agents(Some(format), json),
         Some(Cmd::List {
             agent,
             project,
@@ -220,6 +232,7 @@ fn main() -> anyhow::Result<()> {
             search,
             by,
             format,
+            json,
         }) => cmd::stats(
             Some(format),
             cmd::StatFilter {
@@ -231,6 +244,7 @@ fn main() -> anyhow::Result<()> {
                 search,
             },
             by,
+            json,
         ),
         Some(Cmd::Delete {
             ids,
@@ -247,6 +261,7 @@ fn main() -> anyhow::Result<()> {
             force,
             verbose,
             format,
+            json,
         }) => cmd::delete(
             ids,
             agent,
@@ -264,6 +279,7 @@ fn main() -> anyhow::Result<()> {
             force,
             verbose,
             Some(format),
+            json,
         ),
         Some(Cmd::Export { id, agent, out }) => cmd::export(id, agent, out),
         Some(Cmd::Trash {
@@ -274,6 +290,7 @@ fn main() -> anyhow::Result<()> {
             limit,
             all,
             format,
-        }) => cmd::trash(restore, purge, empty, yes, limit, all, Some(format)),
+            json,
+        }) => cmd::trash(restore, purge, empty, yes, limit, all, Some(format), json),
     }
 }

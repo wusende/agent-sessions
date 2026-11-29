@@ -227,36 +227,68 @@ fn table_fmt(format: &Option<String>) -> TableFmt {
     }
 }
 
-pub fn agents(format: Option<String>) -> Result<()> {
+#[derive(serde::Serialize)]
+struct AgentsRowJson {
+    /// Agent key (claude-code / codex / zcode / …), stable for scripting
+    agent: String,
+    /// Display name
+    name: String,
+    detected: bool,
+    /// None = agent storage not detected on this machine
+    count: Option<usize>,
+    size_bytes: Option<u64>,
+    root: String,
+}
+
+pub fn agents(format: Option<String>, json: bool) -> Result<()> {
     let home = agent_sessions_core::config::home_dir();
     let list = adapters::all_adapters(&home);
     let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut json_rows: Vec<AgentsRowJson> = Vec::new();
     for a in &list {
-        if !a.detect() {
-            rows.push(vec![
+        let detected = a.detect();
+        let mut count = None;
+        let mut total = None;
+        if detected {
+            let sessions = match a.scan() {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("[warn] 扫描 {} 失败: {}", a.kind().display_name(), e);
+                    Vec::new()
+                }
+            };
+            count = Some(sessions.len());
+            total = Some(sessions.iter().map(|s| s.size_bytes).sum());
+        }
+        let root = adapters::adapter_root(&home, a.kind())
+            .display()
+            .to_string();
+        json_rows.push(AgentsRowJson {
+            agent: a.kind().key().to_string(),
+            name: a.kind().display_name().to_string(),
+            detected,
+            count,
+            size_bytes: total,
+            root: root.clone(),
+        });
+        rows.push(match (count, total) {
+            (Some(c), Some(t)) => vec![
+                a.kind().display_name().into(),
+                c.to_string(),
+                human_size(t),
+                root,
+            ],
+            _ => vec![
                 a.kind().display_name().into(),
                 "-".into(),
                 "-".into(),
                 "(未检测到)".into(),
-            ]);
-            continue;
-        }
-        let sessions = match a.scan() {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("[warn] 扫描 {} 失败: {}", a.kind().display_name(), e);
-                Vec::new()
-            }
-        };
-        let total: u64 = sessions.iter().map(|s| s.size_bytes).sum();
-        rows.push(vec![
-            a.kind().display_name().into(),
-            sessions.len().to_string(),
-            human_size(total),
-            adapters::adapter_root(&home, a.kind())
-                .display()
-                .to_string(),
-        ]);
+            ],
+        });
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&json_rows)?);
+        return Ok(());
     }
     print!(
         "{}",
@@ -608,21 +640,68 @@ impl StatFilter {
     }
 }
 
-pub fn stats(format: Option<String>, filter: StatFilter, by: Option<String>) -> Result<()> {
+#[derive(serde::Serialize)]
+struct StatsRowJson {
+    /// Grouping key: agent key ("zcode") or project base name, per `by`
+    key: String,
+    /// Display name (agent) or the same as `key` (project)
+    name: String,
+    count: usize,
+    size_bytes: u64,
+    tokens: u64,
+    cost_usd: f64,
+    oldest: Option<String>,
+    newest: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct StatsJson {
+    by: String,
+    rows: Vec<StatsRowJson>,
+    total: StatsTotalJson,
+}
+
+#[derive(serde::Serialize)]
+struct StatsTotalJson {
+    count: usize,
+    size_bytes: u64,
+}
+
+pub fn stats(
+    format: Option<String>,
+    filter: StatFilter,
+    by: Option<String>,
+    json: bool,
+) -> Result<()> {
     let clean = filter.to_clean()?;
     let all = scan_sessions()?;
     let ids: std::collections::HashSet<String> =
         clean.select(&all, Utc::now()).into_iter().collect();
     let sessions: Vec<&Session> = all.iter().filter(|s| ids.contains(&s.id)).collect();
-    if sessions.is_empty() {
-        println!("筛选条件下没有会话");
-        return Ok(());
-    }
     let group_by_project = match by.as_deref() {
         Some("project") => true,
         Some("agent") => false,
         _ => filter.agent.is_some(), // auto group by project when viewing a single agent
     };
+    let by_label = if group_by_project { "project" } else { "agent" };
+    if sessions.is_empty() {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&StatsJson {
+                    by: by_label.to_string(),
+                    rows: vec![],
+                    total: StatsTotalJson {
+                        count: 0,
+                        size_bytes: 0
+                    },
+                })?
+            );
+            return Ok(());
+        }
+        println!("筛选条件下没有会话");
+        return Ok(());
+    }
 
     #[derive(Default)]
     struct Agg {
@@ -656,6 +735,55 @@ pub fn stats(format: Option<String>, filter: StatFilter, by: Option<String>) -> 
             (_, Some(t)) => Some(a.newest.map_or(t, |o: DateTime<Utc>| o.max(t))),
             (o, None) => o,
         };
+    }
+
+    // JSON 分支必须在表格 rows 构建之前 return——表格路径对 agg 做 into_iter 的 move
+    if json {
+        let row_of = |k: &str, a: &Agg| StatsRowJson {
+            key: k.to_string(),
+            name: if group_by_project {
+                k.to_string()
+            } else {
+                AgentKind::all()
+                    .into_iter()
+                    .find(|kind| kind.key() == k)
+                    .map(|kind| kind.display_name().to_string())
+                    .unwrap_or_else(|| k.to_string())
+            },
+            count: a.count,
+            size_bytes: a.size,
+            tokens: a.tokens,
+            cost_usd: a.cost,
+            oldest: a.oldest.map(|t| t.to_rfc3339()),
+            newest: a.newest.map(|t| t.to_rfc3339()),
+        };
+        let mut json_rows: Vec<StatsRowJson> = Vec::new();
+        if group_by_project {
+            let mut keys: Vec<&String> = agg.keys().collect();
+            keys.sort_by_key(|k| std::cmp::Reverse(agg[*k].size));
+            for k in &keys {
+                json_rows.push(row_of(k, &agg[*k]));
+            }
+        } else {
+            for kind in AgentKind::all() {
+                if let Some(a) = agg.get(kind.key()) {
+                    json_rows.push(row_of(kind.key(), a));
+                }
+            }
+        }
+        let all_size: u64 = sessions.iter().map(|s| s.size_bytes).sum();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&StatsJson {
+                by: by_label.to_string(),
+                rows: json_rows,
+                total: StatsTotalJson {
+                    count: sessions.len(),
+                    size_bytes: all_size
+                },
+            })?
+        );
+        return Ok(());
     }
 
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -774,6 +902,24 @@ fn resolve_sessions(
 }
 
 /// Delete pipeline: guard -> plan -> preview / execute
+#[derive(serde::Serialize)]
+struct DeleteSessionJson {
+    agent: String,
+    id: String,
+    title: String,
+    size_bytes: u64,
+}
+
+#[derive(serde::Serialize)]
+struct DeleteJson {
+    /// "preview"（默认 dry-run）或 "executed"（--yes 已执行）
+    mode: String,
+    hard: bool,
+    count: usize,
+    total_bytes: u64,
+    sessions: Vec<DeleteSessionJson>,
+}
+
 fn delete_pipeline(
     targets: &[Session],
     yes: bool,
@@ -781,6 +927,7 @@ fn delete_pipeline(
     force: bool,
     verbose: bool,
     format: Option<String>,
+    json: bool,
 ) -> Result<()> {
     let cfg = Config::load();
     let home = agent_sessions_core::config::home_dir();
@@ -799,6 +946,19 @@ fn delete_pipeline(
         plans.push(plan);
     }
     if plans.is_empty() {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&DeleteJson {
+                    mode: if yes { "executed" } else { "preview" }.into(),
+                    hard,
+                    count: 0,
+                    total_bytes: 0,
+                    sessions: vec![],
+                })?
+            );
+            return Ok(());
+        }
         println!("没有需要删除的内容");
         return Ok(());
     }
@@ -820,6 +980,28 @@ fn delete_pipeline(
             .map(|p| p.file_moves.iter().map(|m| size_of_path(&m.path)).sum())
             .collect();
         let total: u64 = sizes.iter().sum();
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&DeleteJson {
+                    mode: "preview".into(),
+                    hard,
+                    count: plans.len(),
+                    total_bytes: total,
+                    sessions: plans
+                        .iter()
+                        .zip(sizes.iter())
+                        .map(|(p, sz)| DeleteSessionJson {
+                            agent: p.session.agent.key().to_string(),
+                            id: p.session.id.clone(),
+                            title: p.session.display_title(),
+                            size_bytes: *sz,
+                        })
+                        .collect(),
+                })?
+            );
+            return Ok(());
+        }
         println!(
             "\n=== DRY-RUN 预览({} 个会话,未做任何修改)===\n",
             plans.len()
@@ -885,7 +1067,12 @@ fn delete_pipeline(
             if seen.insert(plan.session.agent) {
                 if let Some(a) = adapters::find_adapter(&list, plan.session.agent) {
                     for w in guard::guard(a, force)? {
-                        println!("⚠ {}", w);
+                        // json 模式下警告走 stderr，别混进 stdout 的 JSON
+                        if json {
+                            eprintln!("⚠ {w}");
+                        } else {
+                            println!("⚠ {w}");
+                        }
                     }
                 }
             }
@@ -894,10 +1081,17 @@ fn delete_pipeline(
 
     let mut total_freed = 0u64;
     let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut json_results: Vec<DeleteSessionJson> = Vec::new();
     let mut notes_by_row: Vec<(String, String, Vec<String>)> = Vec::new();
     for plan in &plans {
         let report = trash.execute(plan, mode)?;
         total_freed += report.freed_bytes;
+        json_results.push(DeleteSessionJson {
+            agent: plan.session.agent.key().to_string(),
+            id: plan.session.id.clone(),
+            title: plan.session.display_title(),
+            size_bytes: report.freed_bytes,
+        });
         rows.push(vec![
             plan.session.agent.display_name().into(),
             plan.session.id.chars().take(8).collect(),
@@ -919,6 +1113,19 @@ fn delete_pipeline(
                 notes,
             ));
         }
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&DeleteJson {
+                mode: "executed".into(),
+                hard,
+                count: json_results.len(),
+                total_bytes: total_freed,
+                sessions: json_results,
+            })?
+        );
+        return Ok(());
     }
     println!();
     print!(
@@ -983,6 +1190,7 @@ pub fn delete(
     force: bool,
     verbose: bool,
     format: Option<String>,
+    json: bool,
 ) -> Result<()> {
     let has_filter = filter.has_any();
     if !ids.is_empty() && has_filter {
@@ -1019,6 +1227,19 @@ pub fn delete(
             .cloned()
             .collect();
         if picked.is_empty() {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&DeleteJson {
+                        mode: if yes { "executed" } else { "preview" }.into(),
+                        hard,
+                        count: 0,
+                        total_bytes: 0,
+                        sessions: vec![],
+                    })?
+                );
+                return Ok(());
+            }
             println!("没有匹配的会话");
             return Ok(());
         }
@@ -1027,15 +1248,19 @@ pub fn delete(
         if let Some(n) = filter.last {
             let matched = picked.len();
             let kept = agent_sessions_core::clean::keep_latest_subtrees(picked, n);
-            println!(
-                "匹配 {} 个会话,取最近 {} 个主会话(含子会话共 {} 个)",
-                matched,
-                n,
-                kept.len()
-            );
+            if !json {
+                println!(
+                    "匹配 {} 个会话,取最近 {} 个主会话(含子会话共 {} 个)",
+                    matched,
+                    n,
+                    kept.len()
+                );
+            }
             kept
         } else {
-            println!("匹配 {} 个会话(含子会话)", picked.len());
+            if !json {
+                println!("匹配 {} 个会话(含子会话)", picked.len());
+            }
             picked
         }
     } else {
@@ -1045,7 +1270,7 @@ pub fn delete(
              --search <关键词> / --project <路径> / --last N / --archived-only"
         );
     };
-    delete_pipeline(&targets, yes, hard, force, verbose, format)
+    delete_pipeline(&targets, yes, hard, force, verbose, format, json)
 }
 
 pub fn export(id: String, agent: Option<String>, out: Option<String>) -> Result<()> {
@@ -1079,6 +1304,26 @@ pub fn export(id: String, agent: Option<String>, out: Option<String>) -> Result<
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+struct TrashEntryJson {
+    /// Entry id (`<agent_key>/<timestamp>_<session>`)，restore/purge 用
+    id: String,
+    /// Agent key（条目目录前缀，脚本判别用）
+    agent: String,
+    /// Display name（manifest 记录）
+    name: String,
+    session_id: String,
+    title: Option<String>,
+    project: Option<String>,
+    /// 删除时刻（RFC3339，manifest.created_at 即删除时刻）
+    deleted_at: String,
+    /// restore 不删条目目录：true = 已恢复的残留记录
+    restored: bool,
+    /// 条目目录实际落盘字节（恢复后只剩 manifest，约 1KB）
+    size_bytes: u64,
+    files: usize,
+}
+
 pub fn trash(
     restore: Option<String>,
     purge: Option<String>,
@@ -1087,6 +1332,7 @@ pub fn trash(
     limit: Option<usize>,
     all: bool,
     format: Option<String>,
+    json: bool,
 ) -> Result<()> {
     let trash = Trash::from_config(&Config::load());
     let base = trash.base_dir().to_path_buf();
@@ -1124,6 +1370,31 @@ pub fn trash(
     }
 
     let items = trash.list();
+    if json {
+        let rows: Vec<TrashEntryJson> = items
+            .iter()
+            .map(|m| {
+                let size = trash
+                    .entry_path(&m.id)
+                    .map(|p| size_of_path(&p))
+                    .unwrap_or(0);
+                TrashEntryJson {
+                    agent: m.id.split('/').next().unwrap_or("").to_string(),
+                    name: m.agent.clone(),
+                    id: m.id.clone(),
+                    session_id: m.session_id.clone(),
+                    title: m.title.clone(),
+                    project: m.project.clone(),
+                    deleted_at: m.created_at.clone(),
+                    restored: m.restored_at.is_some(),
+                    size_bytes: size,
+                    files: m.files.len(),
+                }
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
     let sizes: Vec<u64> = items
         .iter()
         .map(|m| {

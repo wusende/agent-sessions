@@ -1,6 +1,6 @@
 {
   "name": "agent-sessions-cli",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Scan, inspect and safely delete AI coding-agent sessions (Claude Code, Codex, opencode, ZCode, Grok, Command Code, omp, pi); reclaim disk space and export transcripts. Command: agent-sessions.",
   "license": "MIT",
   "author": "wusende",

@@ -146,6 +146,25 @@ agent-sessions show <id-prefix> --meta   # metadata card instead
 agent-sessions export <id-prefix> -o session.md
 ```
 
+### Scripting and integrations
+
+> **As a tool author,**
+> **I want machine-readable output from every inspection and mutation command,**
+> **so that I can build dashboards and automation without parsing tables.**
+
+```bash
+agent-sessions agents --json     # agent/name/detected/count/size_bytes/root
+agent-sessions stats --json      # {by, rows[], total}; --by project works too
+agent-sessions delete --json ... # {mode: preview|executed, hard, count, total_bytes, sessions[]}
+agent-sessions trash --json      # id/agent/session_id/title/project/deleted_at/restored/size_bytes/files
+```
+
+`list --json` has been available since v0.1. JSON goes to stdout; progress and
+warnings go to stderr. `delete --json` still defaults to the dry-run preview
+(`"mode": "preview"`) — add `--yes` to execute, and `trash --json` marks
+restored entries (`"restored": true`, ~1KB manifest residue) so integrations
+never mistake them for recoverable data.
+
 ## Safety design
 
 1. **Dry-run by default** — `delete` prints the exact plan; `--yes` executes.
