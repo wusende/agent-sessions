@@ -568,6 +568,65 @@ fn opencode_scan_delete_restore() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn opencode_v2_scan_delete_restore() {
+    use agent_sessions_core::adapters::opencode::OpencodeAdapter;
+    let root = temp_root("ocv2");
+    let dbp = root.join(".local/share/opencode/opencode.db");
+    std::fs::create_dir_all(dbp.parent().unwrap()).unwrap();
+    let conn = Connection::open(&dbp).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER);
+         CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT);
+         CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, data TEXT);
+         CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER, cost REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, model TEXT);
+         CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+         CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, PRIMARY KEY(message_id, ordinal));
+         INSERT INTO session_v2 VALUES ('ses_v2', NULL, '/tmp/oc2', '迁移后会话', 1700000000000, 1700002000000, NULL, 0.25, 100, 50, 10, 20, 0, '{\"id\":\"deepseek-v4\",\"providerID\":\"opencode-go\"}');
+         INSERT INTO session_message VALUES ('msg_u','ses_v2','user',0,1700000001000,'{\"text\":\"你好 v2\"}');
+         INSERT INTO session_message VALUES ('msg_a','ses_v2','assistant',1,1700000002000,'{\"content\":[]}');
+         INSERT INTO session_message VALUES ('msg_b','ses_v2','assistant',2,1700000003000,'{\"content\":[{\"type\":\"text\",\"text\":\"内联回复\"}]}');
+         INSERT INTO session_part VALUES ('msg_a','ses_v2',0,'text','{\"type\":\"text\",\"text\":\"流式回复\"}');
+        ",
+    )
+    .unwrap();
+
+    let adapter = OpencodeAdapter::from_home(&root);
+    let sessions = adapter.scan().unwrap();
+    assert_eq!(sessions.len(), 1, "空 session 表不应遮蔽 session_v2");
+    let s = &sessions[0];
+    assert_eq!(s.title.as_deref(), Some("迁移后会话"));
+    assert!(s.size_bytes > 0);
+    assert_eq!(s.tokens, Some(180));
+    assert_eq!(s.cost_usd, Some(0.25));
+    assert_eq!(s.model.as_deref(), Some("deepseek-v4"));
+    assert_eq!(s.message_count, Some(3));
+
+    let md = adapter.export_markdown(s).unwrap();
+    assert!(md.contains("你好 v2"), "{md}");
+    assert!(md.contains("流式回复"), "{md}");
+    assert!(md.contains("内联回复"), "{md}");
+    assert_eq!(md.matches("流式回复").count(), 1);
+
+    let plan = adapter.plan_delete(s).unwrap();
+    let trash = trash_for(&root);
+    trash.execute(&plan, ExecMode::Trash).unwrap();
+    let conn = Connection::open(&dbp).unwrap();
+    for t in ["session_v2", "session_message", "session_part"] {
+        let n: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM \"{t}\""), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "{t} 应清空");
+    }
+    let entries = trash.list();
+    trash.restore(&entries[0].id).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM session_v2", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // ---------- commandcode ----------
 
 #[test]
