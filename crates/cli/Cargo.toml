@@ -15,7 +15,7 @@ name = "agent-sessions"
 path = "src/main.rs"
 
 [dependencies]
-agent-sessions-core = { version = "0.2.3", path = "../core" }
+agent-sessions-core = { version = "0.2.4", path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
