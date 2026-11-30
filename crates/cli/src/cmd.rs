@@ -745,7 +745,7 @@ pub fn stats(
                 k.to_string()
             } else {
                 AgentKind::all()
-                    .into_iter()
+                    .iter()
                     .find(|kind| kind.key() == k)
                     .map(|kind| kind.display_name().to_string())
                     .unwrap_or_else(|| k.to_string())
@@ -1324,6 +1324,7 @@ struct TrashEntryJson {
     files: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn trash(
     restore: Option<String>,
     purge: Option<String>,
